@@ -18,6 +18,11 @@
 #   install keeps the statusline i already have mine is never replaced
 #   install wires the bar into cursor ...       registered, current, unregistered; the Cursor login is never touched
 #   cursor install keeps the statusline ...     mine is never replaced or removed
+#   settings i broke by hand ...                left byte for byte, one line naming the file, exit 1
+#   settings empty or with a byte order mark    still get the bar, nothing lost
+#   settings i link from my dotfiles ...        the link stays, the file behind it is updated
+#   settings i protected ...                    read-only, unreadable or in a locked directory: not replaced
+#   settings of cursor keep my login ...        the same for ~/.cursor/cli-config.json, register and unregister
 #   show my sigil                               3 sizes x 3 colour classes = the 9 carried sigil goldens
 #   give my sigil a png avatar                  a real PNG, the same bytes every time
 #

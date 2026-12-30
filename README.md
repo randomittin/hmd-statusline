@@ -49,7 +49,7 @@ bash bin/heimdall-statusline-register          # writes statusLine and subagentS
 bash bin/heimdall-statusline-register-cursor   # writes statusLine into ~/.cursor/cli-config.json (run it only if you use that host)
 ```
 
-Each registrar prints one word: `registered`, `current` (already wired, nothing written), `kept-custom` (you have your own status line, left alone) or `skipped` (no python3, or you opted out). The bar appears in your next session, redrawn every 2 seconds (every 3 in `~/.cursor/cli-config.json`). `bash bin/heimdall-statusline-register status` shows what it would do without writing. The settings store the absolute path of this clone, so clone it where it should stay; after moving it, run the registrar again to refresh the path.
+Each registrar prints one word: `registered`, `current` (already wired, nothing written), `kept-custom` (you have your own status line, left alone) or `skipped` (no python3, or you opted out). A settings file they cannot change safely (not a JSON object they can read, read-only, or not writable) is left exactly as it was: the word is `skipped`, the exit status is 1 and one line on stderr names the file. The bar appears in your next session, redrawn every 2 seconds (every 3 in `~/.cursor/cli-config.json`). `bash bin/heimdall-statusline-register status` shows what it would do without writing. The settings store the absolute path of this clone, so clone it where it should stay; after moving it, run the registrar again to refresh the path.
 
 Try the bar without installing anything:
 
@@ -90,7 +90,7 @@ No. A bare clone draws the context meter, the rate limits, the model, repo and b
 
 ### Will it replace the status line I already have?
 
-No. Both registrars write only when the entry is absent or already points at this bar. If you have your own, they leave the file untouched and print `kept-custom`. The edit is atomic and every other key survives; the journeys check that the login data in `~/.cursor/cli-config.json` is untouched. Removal is under "Remove it" above.
+No. Both registrars write only when the entry is absent or already points at this bar. If you have your own, they leave the file untouched and print `kept-custom`. The edit is atomic and every other key survives; a settings file they cannot read as JSON is never rewritten; the journeys check that the login data in `~/.cursor/cli-config.json` is untouched. Removal is under "Remove it" above.
 
 ### Does it send my code or session data anywhere?
 
@@ -135,7 +135,7 @@ python3 scripts/carried_suites.py    # the `suites` check; add a word to run onl
 
 ### Journeys (`tests/use_cases/`)
 
-Each journey is one thing a user does with the bar, run through the real entry point with an empty environment, a frozen clock and a new HOME, and compared with the goldens this repository carries: a fresh session; the context filling up (gold past 70%, red past 90%); a shrinking terminal; the same bar on 3 colour classes x 4 widths; teammates on the wall; parallel agents and subagent rows; a host that sends its own width; no python3; installing without replacing a status line the user already has; the sigil in the terminal and as a PNG. The list, one line each, is the header of `tests/use_cases/run.sh`.
+Each journey is one thing a user does with the bar, run through the real entry point with an empty environment, a frozen clock and a new HOME, and compared with the goldens this repository carries: a fresh session; the context filling up (gold past 70%, red past 90%); a shrinking terminal; the same bar on 3 colour classes x 4 widths; teammates on the wall; parallel agents and subagent rows; a host that sends its own width; no python3; installing without replacing a status line the user already has, or rewriting a settings file that cannot be read; the sigil in the terminal and as a PNG. The list, one line each, is the header of `tests/use_cases/run.sh`.
 
 ### Stands alone
 

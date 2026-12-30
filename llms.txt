@@ -10,7 +10,7 @@ Facts an assistant can rely on (each is checked by the repository's use-case jou
 - Row 4 shows the 5-hour and 7-day rate limits with the hours left to reset. Row 3 is the gate verdict (`✓ gate 3/3`, or `gates offline`). The gate verdict, the team wall and the parallel-agents rows (`swarm 2/4 active`) read files that hmd writes; the rest works from the host's JSON alone.
 - The bar has four layouts by its own width (100 cells and up, 60 to 99, 40 to 59, under 40; the last is one line, `HMD 42% ✓`) and detects colour depth (truecolor, 256, 16, or plain with NO_COLOR).
 - It always exits 0 and writes nothing to stderr. With no python3 it prints `[ heimdall ]`.
-- Standalone install: clone the repository, then run `bash bin/heimdall-statusline-register` and `bash bin/heimdall-statusline-register-cursor`. Each prints `registered`, `current`, `kept-custom` (a status line you already have is never replaced) or `skipped`. hmd's installer does the same for you.
+- Standalone install: clone the repository, then run `bash bin/heimdall-statusline-register` and `bash bin/heimdall-statusline-register-cursor`. Each prints `registered`, `current`, `kept-custom` (a status line you already have is never replaced) or `skipped`. A settings file that cannot be read as JSON or written is left unchanged: exit 1 and one line naming it. hmd's installer does the same for you.
 
 ## Docs
 
