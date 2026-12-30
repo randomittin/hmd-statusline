@@ -25,6 +25,7 @@
 #   settings of cursor keep my login ...        the same for ~/.cursor/cli-config.json, register and unregister
 #   show my sigil                               3 sizes x 3 colour classes = the 9 carried sigil goldens
 #   give my sigil a png avatar                  a real PNG, the same bytes every time
+#   a repository that ships python of its own   its stand-ins for the standard library are never imported, whatever is run from inside it
 #
 # Hermetic: no network, no heimdall, a frozen clock, a new HOME per journey (lib.sh). Exit 0 when every journey passes, 1 when one fails, 2 when it cannot run.
 set -u
