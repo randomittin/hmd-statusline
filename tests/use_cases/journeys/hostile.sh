@@ -956,3 +956,31 @@ outer/lib/deep|lib-topic ~1'
     uc_lacks "$UC_BASE" "alone-topic" "mutant caught: a bar that follows no link to the git directory shows no branch"
   }
 }
+
+# "I work in a folder of a submodule. My status line shows the branch of the submodule, wherever in it I am."
+journey_work_in_a_folder_of_a_submodule() {
+  local host outer place shows
+  uc_world
+  uc_more_tools
+  host="$UC_TMP/submodule-host"
+  uc_plugin "$UC_TMP/submodule-plugin"
+  uc_reworded "$UC_TMP/submodule-plugin" "$host" sentinels/hmd-statusline.py 'GIT_WAIT_S = 0.6' 'GIT_WAIT_S = 30' || return   # a busy machine can need it
+  # given a submodule as git lays it out: its git directory is in that of the repository around it, and its .git is a file that says where, counted from there
+  outer="$WS/outer"
+  uc_repo "$outer/lib"
+  uc_git "$outer/lib" checkout -q -b lib-topic
+  mkdir -p "$outer/lib/src/deep"
+  uc_repo "$outer"
+  uc_git "$outer" checkout -q -b outer-topic
+  mkdir "$outer/.git/modules"
+  mv "$outer/lib/.git" "$outer/.git/modules/lib"
+  printf 'gitdir: ../.git/modules/lib\n' >"$outer/lib/.git"
+  # when I work at its top, in a folder of it, further down, and beside it
+  while IFS='|' read -r place shows; do
+    uc_capture "submodule/$place" uc_bar_of "$host" "$WS/$place"
+    uc_has "$UC_BASE" "myapp:$shows " "$place: the branch and the counts of where I am"
+  done <<<'outer/lib|lib-topic ~1
+outer/lib/src|lib-topic ~1
+outer/lib/src/deep|lib-topic ~1
+outer|outer-topic ~2'
+}

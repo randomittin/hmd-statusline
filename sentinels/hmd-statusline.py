@@ -380,7 +380,7 @@ def _git_branch(cwd):
                 # a linked worktree: `.git` is a file `gitdir: <path-to-gitdir>`.
                 line = LEDGER.read_file(d, os.path.realpath(gitpath), by_links=True).decode("utf-8").strip()
                 if line.startswith("gitdir:"):
-                    where = line.split(":", 1)[1].strip()
+                    where = os.path.join(d, line.split(":", 1)[1].strip())   # a submodule's is relative, to `d`
                     head = os.path.join(where, "HEAD")
             if head and os.path.isfile(head):
                 ref = TC.clean(LEDGER.read_file(where, head, by_links=True).decode("utf-8")).strip()

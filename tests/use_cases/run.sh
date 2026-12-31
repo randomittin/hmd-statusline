@@ -31,6 +31,7 @@
 #   a repository with files not to be read      links, pipes and huge files where the bar reads: it comes at once, and as if they were not there
 #   my own files behind links                   a session in my home, whose .heimdall is a link, draws and keeps its notes as ever
 #   .git is a link                              git-annex, Google's repo, or I moved it: the branch and the counts are those of a .git in its place
+#   a folder of a submodule                     the branch is that of the submodule, wherever in it I am, and not that of the repository around it
 #   names that steer the terminal               in directories, branches, notes, agents, tasks: they are read, without what a terminal would obey
 #   names in every script                       accents, joiners, wide letters, right to left: shown as they are written
 #
