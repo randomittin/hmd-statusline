@@ -2088,6 +2088,71 @@ def daemon_rail(verdict):
 
 
 # ── git working-tree counts (cached — Spec v2 §5) ─────────────────────────────
+# A repository's own git settings can name programs, and a mere `git status` runs some of them: a file monitor,
+# the hooks that hear of a written index, the filters contents pass through, the transport that fetches a missing
+# object. The bar runs git in whatever repository it is drawn for, so it takes none of them from there. The -c
+# options and the environment also reach the submodules git looks into. (An external diff, a pager, an editor or
+# an alias is never run by the commands below.)
+_GIT_OFF = ("-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null")
+_GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0",   # the index is not written, so no hook is due, not even one the settings define
+            "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}   # nothing is fetched (older git knows only the second)
+_GIT_SETTINGS = ("config", "--null", "--show-scope", "--get-regexp", r"^(filter|lfs)\.")
+_GIT_FILES = ("ls-files", "--stage", "-z", "--full-name", ":/")
+GIT_WAIT_S = 0.6   # the longest a render waits for git: once for what is set, once for the counts
+
+
+def _git(calls, ends):
+    """Run git commands side by side, `calls` [(directory, environment, arguments)] -> [(output, exit code)].
+    Raises when `ends` (time.monotonic) comes first. None is left running either way."""
+    runs = []
+    try:
+        for where, env, args in calls:
+            runs.append(subprocess.Popen(["git", "-C", where, *_GIT_OFF, *args], env=env, stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+        return [(run.communicate(timeout=max(0.0, ends - time.monotonic()))[0], run.returncode) for run in runs]
+    finally:
+        for run in runs:
+            run.kill(); run.wait(); run.stdout.close()   # nothing to kill once it has answered
+
+
+def _git_named_off(cwd, env, ends):
+    """The -c options that turn off every filter the repository at `cwd` sets for itself, and every one set by a
+    repository nested in it: `git status` looks into a submodule by that one's own settings.
+
+    A filter is a program the settings name and the attributes choose, so no one option covers them all: git is
+    asked what is set, and by whom. What the person set (system, global, command line) stays in force, also where
+    the repository replaced it; the rest is emptied, which is no filter. The extensions git-lfs takes from the
+    settings are programs too and go the same way. Raises when git cannot tell, or when -c cannot carry a name."""
+    mine = {}; theirs = set(); todo = [(cwd, env)]
+    while todo:
+        repos, todo = todo[:8], todo[8:]   # side by side: one after another, a dozen submodules use up the wait
+        said = _git([(where, e, args) for where, e in repos for args in (_GIT_SETTINGS, _GIT_FILES)], ends)
+        for (where, e), (settings, rc), (files, files_rc) in zip(repos, said[::2], said[1::2]):
+            if rc == 129:   # git before 2.26 cannot tell who set what: every filter is taken for the repository's
+                plain = [a for a in _GIT_SETTINGS if a != "--show-scope"]
+                (settings, rc), = _git([(where, e, plain)], ends)
+                settings = b"".join(b"local\0" + s + b"\0" for s in settings.split(b"\0")[:-1])
+            if rc not in (0, 1) or files_rc:   # 1: nothing of the kind is set
+                raise ValueError("git cannot tell what is set in " + where)
+            words = os.fsdecode(settings).split("\0")
+            for scope, word in zip(words[::2], words[1::2]):
+                key, _, value = word.partition("\n")
+                if scope in ("system", "global", "command"):
+                    mine[key] = value
+                elif key.lower().startswith(("filter.", "lfs.extension.")):
+                    theirs.add(key)
+            links = [os.fsdecode(f.partition(b"\t")[2]) for f in files.split(b"\0") if f.startswith(b"160000 ")]
+            if links:   # their names count from the top of the working tree, which core.worktree can put anywhere
+                (top, rc), = _git([(where, e, ("rev-parse", "--show-toplevel"))], ends)
+                if rc:
+                    raise ValueError("no working tree at " + where)
+                nested = [os.path.join(os.fsdecode(top)[:-1], name) for name in links]
+                todo += [(n, dict(e, GIT_DIR=".git")) for n in nested if os.path.lexists(os.path.join(n, ".git"))]
+    if any("=" in key for key in theirs):
+        raise ValueError("a filter -c cannot name")
+    return [word for key in sorted(theirs) for word in ("-c", key + "=" + mine.get(key, ""))]
+
+
 def _gitcount_cache_path(cwd):
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.abspath(str(cwd)))[-80:] or "root"
     tmp = os.environ.get("HMD_STATUSLINE_TMP") or "/tmp"
@@ -2095,10 +2160,10 @@ def _gitcount_cache_path(cwd):
 
 
 def git_counts(cwd):
-    """(staged, modified) working-tree counts for `cwd`, cached 5s (Spec v2 §5). ONE
-    `git status --porcelain` fork on a cache MISS; a warm render reads the cache with ZERO
-    forks. Returns (0,0) when clean, or None on any fault / non-repo (→ the `+n ~n` segment
-    is omitted). Never raises."""
+    """(staged, modified) working-tree counts for `cwd`, cached 5s (Spec v2 §5). On a cache MISS
+    one `git status --porcelain`, after two git calls that ask what must be off for it (and two or
+    three per submodule); a warm render reads the cache with ZERO forks. Returns (0,0) when clean,
+    or None on any fault / non-repo (→ the `+n ~n` segment is omitted). Never raises."""
     p = _gitcount_cache_path(cwd)
     with contextlib.suppress(Exception):
         if time.time() - os.path.getmtime(p) <= 5.0:
@@ -2109,11 +2174,12 @@ def git_counts(cwd):
             return None
     result = None
     try:
-        r = subprocess.run(["git", "-C", str(cwd), "status", "--porcelain"],
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=0.6)
-        if r.returncode == 0:
+        where = str(cwd); env = dict(os.environ, **_GIT_ENV)
+        off = _git_named_off(where, env, time.monotonic() + GIT_WAIT_S)
+        (out, rc), = _git([(where, env, (*off, "status", "--porcelain"))], time.monotonic() + GIT_WAIT_S)
+        if rc == 0:
             staged = modified = 0
-            for line in r.stdout.decode("utf-8", "replace").splitlines():
+            for line in out.decode("utf-8", "replace").splitlines():
                 if len(line) < 2:
                     continue
                 if line[0] not in (" ", "?"):
