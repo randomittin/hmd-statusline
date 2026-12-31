@@ -25,6 +25,15 @@
 #   settings of cursor keep my login ...        the same for ~/.cursor/cli-config.json, register and unregister
 #   show my sigil                               3 sizes x 3 colour classes = the 9 carried sigil goldens
 #   give my sigil a png avatar                  a real PNG, the same bytes every time
+#   a repository that ships python of its own   its stand-ins for the standard library are never imported, whatever is run from inside it
+#   a repository with links where notes go      nothing they lead to is written, and the bar still draws
+#   a repository whose git settings name programs  its counts are shown and none of the programs runs
+#   a repository with files not to be read      links, pipes and huge files where the bar reads: it comes at once, and as if they were not there
+#   my own files behind links                   a session in my home, whose .heimdall is a link, draws and keeps its notes as ever
+#   .git is a link                              git-annex, Google's repo, or I moved it: the branch and the counts are those of a .git in its place
+#   a folder of a submodule                     the branch is that of the submodule, wherever in it I am, and not that of the repository around it
+#   names that steer the terminal               in directories, branches, notes, agents, tasks: they are read, without what a terminal would obey
+#   names in every script                       accents, joiners, wide letters, right to left: shown as they are written
 #
 # Hermetic: no network, no heimdall, a frozen clock, a new HOME per journey (lib.sh). Exit 0 when every journey passes, 1 when one fails, 2 when it cannot run.
 set -u
