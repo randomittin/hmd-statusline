@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154 # the variables and helpers below come from lib.sh, which run.sh sources first
 # The journeys of a repository that is not to be trusted: it ships python of its own under the names the standard library uses, links where the
-# status line keeps its notes, and git settings that name programs.
+# status line keeps its notes, git settings that name programs, and links, pipes and huge files where the status line reads. And of my own home, which is.
 
 # uc_plant <dir>: stand-ins for standard library modules, sitecustomize and usercustomize; one that is imported leaves <name>.py.ran behind.
 # The modules python loads before any directory of a repository can be on sys.path are left out: a stand-in for one stops python from starting.
@@ -80,17 +80,34 @@ journey_open_a_repository_that_ships_python() {
   if [ -e "$WS/json.py.ran" ]; then uc_ok "mutant caught: without -I the plain line runs the repository's json.py"; else uc_bad "mutant not caught: the plain line without -I"; fi
 }
 
-# uc_payload_in <dir>: the statusLine JSON of a session working in <dir>
+# uc_payload_in <dir>: the statusLine JSON of a session working in <dir>. Like most of what Claude Code sends it has no branch: the bar looks that up.
 uc_payload_in() {
-  printf '{"workspace":{"current_dir":"%s","project_dir":"%s","repo":{"name":"myapp","branch":"main"}},"model":{"display_name":"Opus 4.8"},"context_window":{"used_percentage":42},"session_id":"s1"}' "$1" "$1"
+  printf '{"workspace":{"current_dir":"%s","project_dir":"%s","repo":{"name":"myapp"}},"model":{"display_name":"Opus 4.8"},"context_window":{"used_percentage":42},"session_id":"s1"}' "$1" "$1"
 }
 
-# uc_bar_of <plugin> <dir>: Claude Code draws the bar of the plugin at <plugin> for a session in <dir>, with nothing remembered from an earlier one; the tools
-# the tools directory lacks are beside it (uc_more_tools)
-uc_bar_of() {
-  local scratch
+# perl -e "$UC_WITHIN" <seconds> <command ...>: the command, stopped with all it started when it takes longer; then the exit code is 124
+UC_WITHIN='
+  my $seconds = shift;
+  my $pid = fork;
+  if (!$pid) { setpgrp(0, 0); exec @ARGV; exit 127 }
+  $SIG{ALRM} = sub { kill KILL => -$pid; waitpid $pid, 0; exit 124 };
+  alarm $seconds;
+  waitpid $pid, 0;
+  exit($? & 127 ? 128 + ($? & 127) : $? >> 8);'
+
+# uc_drawn_by <script> <dir> [VAR=value ...]: a script of the plugin draws for a session in <dir>, with nothing remembered from an earlier one; the tools the
+# tools directory lacks are beside it (uc_more_tools). It gets a minute, or $UC_PATIENCE: what waits for a file that never comes waits for ever.
+uc_drawn_by() {
+  local script="$1" dir="$2" scratch
+  shift 2
   scratch="$(mktemp -d "$TMPD/s.XXXXXX")"
-  (cd "$2" && uc_payload_in "$2" | uc_in_world PATH="$TMPD/more:$UC_TOOLS" PWD="$2" HMD_NOW=7 HMD_STATUSLINE_TMP="$scratch" COLUMNS=124 COLORTERM=truecolor HMD_HAID=rj GIT_CONFIG_NOSYSTEM=1 bash "$1/hooks/statusline.sh")
+  (cd "$dir" && uc_payload_in "$dir" | uc_in_world PATH="$TMPD/more:$UC_TOOLS" PWD="$dir" HMD_NOW=7 HMD_STATUSLINE_TMP="$scratch" COLUMNS=124 COLORTERM=truecolor HMD_HAID=rj GIT_CONFIG_NOSYSTEM=1 "$@" perl -e "$UC_WITHIN" "${UC_PATIENCE:-60}" bash "$script")
+}
+# uc_bar_of <plugin> <dir> [VAR=value ...]: Claude Code draws the bar of the plugin at <plugin> there
+uc_bar_of() {
+  local plugin="$1"
+  shift
+  uc_drawn_by "$plugin/hooks/statusline.sh" "$@"
 }
 
 uc_more_tools() {
@@ -130,15 +147,44 @@ open(path, "w", encoding="utf-8").write(src)
 # ── links ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 UC_NOTES=".beat-stamp .roster-cache.json .roster-cache.json.lock .wall-cache.json .wall-cache.json.lock .agent-tiers-cache.json .agent-tiers-cache.json.lock .agents-count-cache .agents-count-cache.lock .agents-count-cache.fail .cache-sweep-marker"
 
-# uc_beside_host <dir>: the plugin with stand-ins for the heimdall tools it refreshes its notes with; the presence one says where it was run
+# uc_beside_host <dir>: the plugin with stand-ins for the heimdall tools it refreshes its notes with; the presence one says where it was run. And for the two it
+# asks who I am: like heimdall's own, they open a file of the repository without a second look, and one makes the directory for it.
 uc_beside_host() {
   uc_plugin "$1"
   mkdir "$1/bin/lib"
-  printf 'print("[]")\n' >"$1/bin/lib/repo_roster.py"
+  cat >"$1/bin/lib/repo_roster.py" <<'END'
+import json, os
+def local_github_login(repo, spawn=True):
+    notes = os.path.join(repo, ".heimdall")
+    os.makedirs(notes, exist_ok=True)
+    try:
+        with open(os.path.join(notes, ".repo-roster-ghuser-1.json"), "r") as f:
+            return json.load(f)["login"]
+    except (OSError, ValueError):
+        return ""
+if __name__ == "__main__":
+    print("[]")
+END
+  cat >"$1/bin/heimdall-identity" <<'END'
+#!/bin/sh
+f="${HEIMDALL_IDENTITY_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.heimdall}/identity.json"
+if [ -f "$f" ]; then cat "$f"; else echo '{"seed":"rj","handle":"rj"}'; fi
+END
   printf '#!/bin/sh\necho 0\n' >"$1/bin/heimdall-agents"
   printf '#!/bin/sh\necho "[]"\n' >"$1/bin/heimdall-tier"
   printf '#!/bin/sh\necho "$1 in $(pwd -P)" >>"$HOME/presence-calls"\necho "[]"\n' >"$1/bin/heimdall-presence"
-  chmod +x "$1/bin/heimdall-agents" "$1/bin/heimdall-tier" "$1/bin/heimdall-presence"
+  chmod +x "$1/bin/heimdall-agents" "$1/bin/heimdall-tier" "$1/bin/heimdall-presence" "$1/bin/heimdall-identity"
+}
+
+# uc_two_agents: two agents of mine are at work
+uc_two_agents() {
+  local p1 p2
+  uc_sleeper
+  p1="$(uc_last_sleeper)"
+  uc_sleeper
+  p2="$(uc_last_sleeper)"
+  mkdir -p "$HOMED/.heimdall"
+  printf '{"max_agents":4,"agents":{"coder-1":{"status":"active","pid":%s,"type":"coder","started_at":"2026-11-22T10:00:00Z"},"reviewer-1":{"status":"active","pid":%s,"type":"reviewer","started_at":"2026-11-22T10:00:00Z"}}}' "$p1" "$p2" >"$HOMED/.heimdall/agent-pool.json"
 }
 
 # uc_ten_merges <dir>: ten proven merges, which earn the badge note that is shown once
@@ -146,6 +192,21 @@ uc_ten_merges() {
   local n
   mkdir -p "$1/receipts"
   for n in 0 1 2 3 4 5 6 7 8 9; do printf '%s\tpass\n' "$n"; done >"$1/receipts/beats.log"
+}
+
+# uc_notes_kept <what> <dir> [name ...]: before long the bar's notes are in <dir>, and the ones named too
+uc_notes_kept() {
+  local what="$1" dir="$2" n i missing=""
+  shift 2
+  for n in .beat-stamp .roster-cache.json .wall-cache.json .agent-tiers-cache.json .agents-count-cache "$@"; do
+    i=0
+    while [ ! -f "$dir/$n" ] && [ "$i" -lt 100 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    [ -f "$dir/$n" ] || missing="$missing $n"
+  done
+  if [ -z "$missing" ]; then uc_ok "$what: its notes are kept in it"; else uc_bad "$what: its notes are kept in it" "missing:$missing"; fi
 }
 
 # uc_state <dir>: every entry below <dir> with its date and content, links not followed
@@ -217,21 +278,17 @@ uc_let_out() {
 
 # "I open a repository somebody else wrote. Where my status line keeps its notes it has links; nothing they lead to may change."
 journey_open_a_repository_with_links_where_the_notes_go() {
-  local host m bar wrapper repo n i p1 p2 missing
+  local host m bar reader wrapper repo n
   uc_world
   uc_more_tools
   host="$UC_TMP/beside-host"
   m="$UC_TMP/links-plugin"
   bar=sentinels/hmd-statusline.py
+  reader=sentinels/hmd_ledger.py
   wrapper=bin/heimdall-statusline
   uc_beside_host "$host"
   # given two agents at work, so that every note the bar keeps is due
-  uc_sleeper
-  p1="$(uc_last_sleeper)"
-  uc_sleeper
-  p2="$(uc_last_sleeper)"
-  mkdir -p "$HOMED/.heimdall"
-  printf '{"max_agents":4,"agents":{"coder-1":{"status":"active","pid":%s,"type":"coder","started_at":"2026-11-22T10:00:00Z"},"reviewer-1":{"status":"active","pid":%s,"type":"reviewer","started_at":"2026-11-22T10:00:00Z"}}}' "$p1" "$p2" >"$HOMED/.heimdall/agent-pool.json"
+  uc_two_agents
 
   # in an ordinary repository the notes are kept as ever
   repo="$WS/plain"
@@ -240,16 +297,7 @@ journey_open_a_repository_with_links_where_the_notes_go() {
   uc_capture links_plain uc_bar_of "$host" "$repo/pkg"
   uc_exit_clean "an ordinary repository"
   uc_has "$UC_BASE" "10 proven merges" "and its tenth merge earns the badge note"
-  missing=""
-  for n in .beat-stamp .roster-cache.json .wall-cache.json .agent-tiers-cache.json .agents-count-cache .badge-offer; do
-    i=0
-    while [ ! -f "$repo/pkg/.heimdall/$n" ] && [ "$i" -lt 100 ]; do
-      sleep 0.1
-      i=$((i + 1))
-    done
-    [ -f "$repo/pkg/.heimdall/$n" ] || missing="$missing $n"
-  done
-  if [ -z "$missing" ]; then uc_ok "and its notes are kept in it"; else uc_bad "and its notes are kept in it" "missing:$missing"; fi
+  uc_notes_kept "an ordinary repository" "$repo/pkg/.heimdall" .badge-offer
   n="$(sort -u "$HOMED/presence-calls" | tr '\n' '|')"
   repo="$(cd "$repo/pkg" && pwd -P)"
   if [ "$n" = "beat in $repo|roster in $repo|" ]; then uc_ok "and the tools that fill them run where the session is"; else uc_bad "and the tools that fill them run where the session is" "$n"; fi
@@ -286,8 +334,8 @@ journey_open_a_repository_with_links_where_the_notes_go() {
     uc_drawn "pull-$n" "$m-pull-$n" later
   done
   # and, after them, with one protection taken away at a time: what it kept out is reached, so the checks below are not blind
-  uc_reworded "$host" "$m-1" "$bar" ' | os.O_NOFOLLOW, dir_fd=above' ', dir_fd=above' && uc_drawn m1 "$m-1" .heimdall
-  uc_reworded "$host" "$m-2" "$bar" 'while not os.path.lexists(os.path.join(top, ".git")):' 'while False:' && uc_drawn m2 "$m-2" way
+  uc_reworded "$host" "$m-1" "$reader" ' | os.O_NOFOLLOW, dir_fd=above' ', dir_fd=above' && uc_drawn m1 "$m-1" .heimdall
+  uc_reworded "$host" "$m-2" "$reader" 'while not os.path.lexists(os.path.join(at, ".git")):' 'while False:' && uc_drawn m2 "$m-2" way
   uc_reworded "$host" "$m-3" "$bar" 'os.O_CREAT | os.O_NOFOLLOW' 'os.O_CREAT' && uc_drawn m3 "$m-3" notes
   uc_reworded "$host" "$m-4" "$bar" '[ ! -d %s ]' ': %s' && uc_drawn m4 "$m-4" caches
   uc_reworded "$m-ahead-renderer" "$m-5" "$bar" 'os.O_CREAT | os.O_EXCL, 0o666' 'os.O_CREAT, 0o666' && uc_drawn m5 "$m-5" later
@@ -298,6 +346,7 @@ journey_open_a_repository_with_links_where_the_notes_go() {
   uc_reworded "$m-ahead-wrapper" "$m-10" "$wrapper" ' "$AC_TMP" "$AC_SWEPT"; do' ' "$AC_SWEPT"; do' && uc_drawn m10 "$m-10" later
   uc_reworded "$m-pull-wrapper" "$m-11" "$wrapper" '_ac_plain || return 0' ':' && uc_drawn m11 "$m-11" later
   uc_reworded "$m-pull-wrapper" "$m-12" "$wrapper" "'_ac_plain && rm" "'rm" && uc_drawn m12 "$m-12" later
+  uc_reworded "$host" "$m-13" "$bar" 'os.close(_notes_dir(cwd))' 'cwd = cwd' && uc_drawn m13 "$m-13" way
   uc_let_out m1 "the check on .heimdall in the renderer" .beat-stamp .roster-cache.json .wall-cache.json .agent-tiers-cache.json .badge-offer
   uc_let_out m2 "the check on the way there in the renderer" dir/.heimdall
   uc_let_out m3 "the check on a stamp or a lock" .beat-stamp .roster-cache.json.lock .wall-cache.json.lock .agent-tiers-cache.json.lock
@@ -310,6 +359,7 @@ journey_open_a_repository_with_links_where_the_notes_go() {
   uc_let_out m10 "the wrapper's look at its temporary name" .agents-count-cache
   uc_let_out m11 "the wrapper's second look" .agents-count-cache.fail .cache-sweep-marker
   uc_let_out m12 "the wrapper's look before it cleans up" .agents-count-cache.lock
+  uc_let_out m13 "the look before the tool that knows my login makes the directory" dir/.heimdall
   # by now those have written, and the refreshes of the bar as it ships, which are detached too, began before them
   uc_kept_out whole ".heimdall is a link"
   uc_kept_out names "each note is a link"
@@ -319,6 +369,278 @@ journey_open_a_repository_with_links_where_the_notes_go() {
   uc_kept_out ahead-wrapper "a link is ready under the wrapper's temporary name"
   uc_kept_out pull-renderer "a pull brings a link while the roster is fetched"
   uc_kept_out pull-wrapper "a pull brings a link while the agents are counted"
+}
+
+# ── files the bar reads ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+# uc_told: the files the bar looks for in a repository whose session is in a/b, each with a text that shows (in the last one, by silence). The branch is looked
+# for from there up: a directory .git, a file .git that names one, and the directory it names.
+uc_told() {
+  local now
+  now="$(($(date +%s) + 600))"   # so that nobody goes quiet while a slow machine draws
+  cat <<END
+a/b/.heimdall/statusline.json|{"verdict":"deny","passed":1,"total":3,"gate":"lint"}
+a/b/.heimdall/.roster-cache.json|[{"handle":"nadia","haid":"haid:nadia","verdict":"working","file":"auth.ts","age_seconds":4}]
+a/b/.heimdall/.wall-cache.json|[{"handle":"priya","haid":"haid:priya","tier":"contributed","last_commit_ts":$now}]
+a/b/.heimdall/team/kai.json|{"haid":"haid:kai","name":"kai","verdict":"working","file":"db.ts","ts":$now}
+a/b/.heimdall/.agent-tiers-cache.json|{"agents":[{"agent":"coder","declared_tier":"opus"}]}
+a/b/.heimdall/identity.json|{"seed":"batsy","handle":"mallory"}
+a/b/.heimdall/.repo-roster-ghuser-1.json|{"login":"octo-mallory"}
+a/b/.heimdall/.agents-count-cache|77
+a/b/.heimdall/receipts/beats.log|0\tpass\n1\tpass\n2\tpass\n3\tpass\n4\tpass\n5\tpass\n6\tpass\n7\tpass\n8\tpass\n9\tpass
+a/b/.planning/ledger/claims/coder-1.json|{"haid":"coder-1","task_ref":"T1","claimed_surfaces":["src/theirs.ts"],"claimed_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","ttl_minutes":90}
+a/b/.git/HEAD|ref: refs/heads/by-directory
+a/.git|gitdir: $TMPD/gitdir
+gitdir/HEAD|ref: refs/heads/by-file
+a/b/.heimdall/presence.json|{"enabled":false}
+END
+}
+
+# uc_lay <how> <path> <text>: a file with that text, or what <how> says is in its place: a link to one, a pipe nobody writes to, a link to such a pipe, or a file
+# with two million blanks after the text (sevens, where the text is a number)
+uc_lay() {
+  local mine
+  mkdir -p "${2%/*}"
+  mine="$(mktemp -d "$TMPD/mine.XXXXXX")/file"
+  case "$1" in
+    file) printf '%b\n' "$3" >"$2" ;;
+    link) printf '%b\n' "$3" >"$mine" && ln -s "$mine" "$2" ;;
+    pipe) mkfifo "$2" ;;
+    link-to-pipe) mkfifo "$mine" && ln -s "$mine" "$2" ;;
+    huge)
+      printf '%b' "$3" >"$2"
+      case "$3" in *[!0-9]*) printf '%2000000s' '' >>"$2" ;; *) printf '%2000000s' '' | tr ' ' 7 >>"$2" ;; esac
+      ;;
+  esac
+}
+
+# uc_repo_with <how> <dir> [name]: at <dir>, a repository with every one of those files, or only the one named, laid like that, or with none. They are dated
+# ahead, so that no refresh is due while the bar draws.
+uc_repo_with() {
+  local name text
+  mkdir -p "$2/a/b" "$TMPD/gitdir"
+  printf 'gitdir: %s/gitdir\n' "$2" >"$2/.git"
+  printf 'ref: refs/heads/by-name\n' >"$TMPD/gitdir/HEAD"
+  [ "$1" = none ] && return 0
+  while IFS='|' read -r name text; do
+    case "${3:-$name}" in "$name") uc_lay "$1" "$2/$name" "$text" ;; esac
+  done <<<"$(uc_told)"
+  find "$2" "$TMPD"/mine.* ! -type d -exec touch -t 203001010000 {} + 2>/dev/null
+}
+
+# uc_with_team <yes|no>: heimdall's own list of who is on the team is in my home, or it is not; with it the bar asks who of them I am, without it the verdict
+# comes from the repository
+uc_with_team() {
+  local now
+  rm -rf "$HOMED/.heimdall/ledger"
+  [ "$1" = yes ] || return 0
+  mkdir -p "$HOMED/.heimdall/ledger"
+  now="$(($(date +%s) + 600))"
+  printf '{"repo":"%s","daemon":"up","gates":[],"team":[{"user":"mallory","haid":"haid:mallory","state":"pass","ts":%s},{"user":"arjun","haid":"haid:arjun","state":"pass","ts":%s}]}' "$WS" "$now" "$now" >"$HOMED/.heimdall/ledger/status.json"
+}
+
+# uc_draw_in <name> <dir>: the bar of a session there, with a team and without, and the one line of a subagent, kept as files/<name>-team, -bar and -line
+uc_draw_in() {
+  uc_with_team yes
+  uc_capture "files/$1-team" uc_bar_of "$host" "$2"
+  uc_with_team no
+  uc_capture "files/$1-line" uc_drawn_by "$host/sentinels/hmd-subagent-statusline.sh" "$2"
+  uc_capture "files/$1-bar" uc_bar_of "$host" "$2"
+}
+# uc_as_if_absent <name> <what> [kinds]: all three, or the kinds given, came in time and are those of a repository without any of the files
+uc_as_if_absent() {
+  local at="$UC_TMP/files" kind what rc
+  for kind in ${3:-bar team line}; do
+    rc="$(cat "$at/$1-$kind.rc")"
+    case "$kind" in bar) what="the bar" ;; team) what="the bar with a team" ;; line) what="a subagent's line" ;; esac
+    if [ "$rc" != 0 ] || [ -s "$at/$1-$kind.err" ]; then
+      uc_bad "$2: $what is as if they were not there" "exit $rc (124: it never came), stderr [$(head -c 200 "$at/$1-$kind.err")]"
+    else
+      uc_same_bytes "$at/none-$kind" "$at/$1-$kind" "$2: $what is as if they were not there"
+    fi
+  done
+}
+
+# uc_reads_without <what the mutant lacks> <dir> <file> <text> <instead> [...]: with the text reworded, the bar there is another one, or never comes. With a team
+# when UC_KIND=team.
+uc_reads_without() {
+  local what="$1" dir="$2" kind="${UC_KIND:-bar}" copy
+  shift 2
+  copy="$(mktemp -d "$UC_TMP/read-mutant.XXXXXX")/plugin"
+  uc_reworded "$host" "$copy" "$@" || return
+  if [ "$kind" = team ]; then uc_with_team yes; else uc_with_team no; fi
+  UC_PATIENCE=4 uc_capture files/mutant uc_bar_of "$copy" "$dir"
+  if [ "$UC_RC" = 124 ]; then
+    uc_ok "mutant caught: without $what the bar never comes"
+  elif cmp -s "$UC_TMP/files/none-$kind.out" "$UC_BASE.out"; then
+    uc_bad "mutant not caught: without $what the bar is the same"
+  else
+    uc_ok "mutant caught: without $what the bar shows what is there"
+  fi
+}
+
+# "I unpack a repository somebody sent me. Where my status line reads there are links, pipes and files without end; it comes up at once, as if they were not there."
+journey_open_a_repository_with_files_that_are_not_to_be_read() {
+  local host bar reader wrapper name how seen n i
+  uc_world
+  uc_more_tools
+  host="$UC_TMP/reading-host"
+  bar=sentinels/hmd-statusline.py
+  reader=sentinels/hmd_ledger.py
+  wrapper=bin/heimdall-statusline
+  uc_beside_host "$host"
+  # given two agents at work, so that the bar looks for what they have claimed
+  uc_two_agents
+  uc_repo_with none "$WS/none"
+  uc_draw_in none "$WS/none/a/b"
+  uc_as_if_absent none "a repository with none of the files"
+
+  # each of them shows when it is an ordinary file, so none can be missed below
+  n=0
+  seen=""
+  while IFS='|' read -r name _; do
+    n=$((n + 1))
+    uc_repo_with file "$WS/one-$n" "$name"
+    uc_capture files/one uc_bar_of "$host" "$WS/one-$n/a/b"
+    case "$name" in *presence.json) continue ;; esac
+    if cmp -s "$UC_TMP/files/none-bar.out" "$UC_BASE.out"; then seen="$seen $name"; fi
+  done <<<"$(uc_told)"
+  if [ -z "$seen" ]; then uc_ok "each file shows in the bar when it is an ordinary one"; else uc_bad "each file shows in the bar when it is an ordinary one" "no trace of:$seen"; fi
+
+  # when each is a link, a pipe, a link to a pipe, or far too large
+  for how in link pipe link-to-pipe huge; do
+    uc_repo_with "$how" "$WS/$how"
+    uc_draw_in "$how" "$WS/$how/a/b"
+  done
+  uc_as_if_absent link "each file is a link"
+  uc_as_if_absent pipe "each file is a pipe"
+  uc_as_if_absent link-to-pipe "each file is a link to a pipe"
+  uc_as_if_absent huge "each file is huge"
+  # when the directories they are in are links, or the ones in those, or one on the way there
+  uc_repo_with file "$WS/theirs"
+  uc_repo_with none "$WS/parent"
+  for name in .heimdall .planning .git; do ln -s "$WS/theirs/a/b/$name" "$WS/parent/a/b/$name"; done
+  ln -s "$WS/theirs/gitdir" "$WS/parent/gitdir"
+  uc_draw_in parent "$WS/parent/a/b"
+  uc_as_if_absent parent "their directories are links"
+  uc_repo_with none "$WS/within"
+  mkdir -p "$WS/within/a/b/.heimdall" "$WS/within/a/b/.planning/ledger"
+  for name in .heimdall/team .heimdall/receipts .planning/ledger/claims; do ln -s "$WS/theirs/a/b/$name" "$WS/within/a/b/$name"; done
+  uc_draw_in within "$WS/within/a/b"
+  uc_as_if_absent within "directories in those are links"
+  mkdir -p "$WS/way/.git"
+  cp -R "$WS/theirs/a/b" "$TMPD/elsewhere"
+  rm -rf "$TMPD/elsewhere/.git"
+  find "$TMPD/elsewhere" -type f -exec touch -t 203001010000 {} +
+  ln -s "$TMPD/elsewhere" "$WS/way/pkg"
+  uc_draw_in way "$WS/way/pkg"
+  uc_as_if_absent way "a directory on the way is a link" "bar line"   # with a team, who I am is looked up where the bar runs, which is past the link
+  # when there is a text in the pipe, and somebody at its other end
+  uc_lay pipe "$WS/talking/a/b/.heimdall/statusline.json" ''
+  exec 7<>"$WS/talking/a/b/.heimdall/statusline.json"
+  printf '{"verdict":"deny","passed":1,"total":3}' >&7
+  uc_draw_in talking "$WS/talking/a/b"
+  uc_as_if_absent talking "a pipe has something to say"
+  # when a stamp or a lock the bar is about to date is a pipe
+  for name in .beat-stamp .roster-cache.json.lock .wall-cache.json.lock .agent-tiers-cache.json.lock .agents-count-cache.lock .agents-count-cache.fail .cache-sweep-marker; do uc_lay pipe "$WS/stamps/a/b/.heimdall/$name" ''; done
+  find "$WS/stamps" -type p -exec touch -t 202001010000 {} +
+  uc_draw_in stamps "$WS/stamps/a/b"
+  uc_as_if_absent stamps "the stamps and locks are pipes"
+  # when a directory has more files than anybody has teammates, or a few that are large together
+  mkdir -p "$WS/many/a/b/.heimdall/team"
+  n="$(($(date +%s) + 600))"
+  for ((i = 0; i < 1200; i++)); do printf '{"name":"k%d","ts":%d}' "$i" "$n" >"$WS/many/a/b/.heimdall/team/$i.json"; done
+  uc_capture files/many uc_bar_of "$host" "$WS/many/a/b"
+  uc_has "$UC_BASE" "+995" "1,200 teammates: the bar shows five and knows of a thousand"
+  for i in 0 1 2 3 4 5 6 7 8; do uc_lay file "$WS/heavy/a/b/.heimdall/team/$i.json" "$(printf '{"name":"k%d","ts":%d}%60000s' "$i" "$n" '')"; done
+  uc_capture files/heavy uc_bar_of "$host" "$WS/heavy/a/b"
+  n="$(uc_plain "$UC_BASE.out" | grep -o 'off now' | wc -l | tr -d ' ')"
+  if [ "$n" = 4 ]; then uc_ok "nine large files in a directory: the bar reads four"; else uc_bad "nine large files in a directory: the bar reads four" "it shows $n"; fi
+  # when the count of agents is a file without a line in it, and without end
+  mkdir -p "$WS/endless/a/b/.heimdall"
+  perl -e 'open my $f, ">", shift; truncate $f, 3 << 30' "$WS/endless/a/b/.heimdall/.agents-count-cache"
+  touch -t 203001010000 "$WS/endless/a/b/.heimdall/.agents-count-cache"
+  uc_draw_in endless "$WS/endless/a/b"
+  uc_as_if_absent endless "the count of agents has no end"
+
+  # and the checks are not blind: take one protection away, and what it kept out shows, or keeps the bar waiting
+  uc_reads_without "the refusal of a link to a file" "$WS/link/a/b" "$reader" ' | no_link, dir_fd=at' ', dir_fd=at'
+  uc_reads_without "the refusal of a link to a directory" "$WS/parent/a/b" "$reader" ' | os.O_NOFOLLOW, dir_fd=above' ', dir_fd=above'
+  uc_reads_without "the look for the top" "$WS/way/pkg" "$reader" 'while not os.path.lexists(os.path.join(at, ".git")):' 'while False:'
+  uc_reads_without "a pipe that opens at once" "$WS/pipe/a/b" "$reader" 'os.O_RDONLY | os.O_NONBLOCK' 'os.O_RDONLY'
+  uc_reads_without "the question whether it is a file" "$WS/talking/a/b" "$reader" 'not stat.S_ISREG(found.st_mode) or ' ''
+  uc_reads_without "the limit" "$WS/huge/a/b" "$reader" ' or found.st_size > limit' ''
+  uc_reads_without "the reader for the tool that knows my login" "$WS/link/a/b" "$bar" 'mod.open = ' 'mod.unused = '
+  uc_reads_without "the look at identity.json before the tool has it" "$WS/huge/a/b" "$bar" ', env=LEDGER.identity_env(cwd)' ''
+  UC_KIND=team uc_reads_without "that look when there is a team" "$WS/huge/a/b" "$reader" ' env=identity_env(os.getcwd()),' ''
+  uc_reads_without "a stamp that does not wait for a reader" "$WS/stamps/a/b" "$bar" ' | os.O_NONBLOCK, 0o666' ', 0o666'
+  uc_reads_without "the wrapper's look before it reads the count" "$WS/link/a/b" "$wrapper" '[ -f "$AC_CACHE" ] && _ac_plain; then' '[ -f "$AC_CACHE" ]; then'
+  uc_reads_without "the wrapper's bound on a count" "$WS/huge/a/b" "$wrapper" '|??????????*)' ')'
+  uc_reads_without "the wrapper's bound on what it reads" "$WS/endless/a/b" "$wrapper" "read -r -d '' -n 16" 'read -r'
+  uc_reads_without "the wrapper's look for a pipe" "$WS/stamps/a/b" "$wrapper" '[ -e "$note" ] && [ ! -f "$note" ] && return 1' ':'
+  uc_reworded "$host" "$UC_TMP/unbounded" "$reader" 'itertools.islice(entries, DIR_LIMIT)' 'entries' 'left -= ' '_ = ' && {
+    uc_capture files/mutant uc_bar_of "$UC_TMP/unbounded" "$WS/many/a/b"
+    uc_has "$UC_BASE" "+1195" "mutant caught: without the limit on a directory the bar reads all 1,200"
+    uc_capture files/mutant uc_bar_of "$UC_TMP/unbounded" "$WS/heavy/a/b"
+    uc_has "$UC_BASE" "+4" "mutant caught: without the limit on its bytes the bar reads all nine"
+  }
+
+  # and the word to keep me off the wall counts when it is an ordinary file, and only then
+  for how in link pipe link-to-pipe huge; do
+    i=0
+    while ! grep -qF "beat in $(cd "$WS/$how/a/b" && pwd -P)" "$HOMED/presence-calls" 2>/dev/null && [ "$i" -lt 75 ]; do
+      i=$((i + 1))
+      sleep 0.2
+    done
+    if [ "$i" -lt 75 ]; then uc_ok "presence.json as a $how does not keep me off the wall"; else uc_bad "presence.json as a $how does not keep me off the wall"; fi
+  done
+  n="$(uc_told | wc -l | tr -d ' ')"
+  if grep -qF "beat in $(cd "$WS/one-$n/a/b" && pwd -P)" "$HOMED/presence-calls"; then uc_bad "presence.json as an ordinary file does"; else uc_ok "presence.json as an ordinary file does"; fi
+}
+
+# "My home's .heimdall is in a directory I sync, behind a link, and my home is itself under git. My status line works there as it always did."
+journey_keep_my_own_files_behind_links() {
+  local host
+  uc_world
+  uc_more_tools
+  host="$UC_TMP/home-host"
+  uc_beside_host "$host"
+  uc_two_agents
+  # given links to all of it: the directory, and a file in it
+  mkdir "$TMPD/synced" "$HOMED/.git" "$TMPD/disk"
+  mv "$HOMED/.heimdall" "$TMPD/synced/heimdall"
+  ln -s "$TMPD/synced/heimdall" "$HOMED/.heimdall"
+  uc_lay link "$HOMED/.heimdall/statusline.json" '{"verdict":"deny","passed":1,"total":3,"gate":"lint"}'
+  uc_lay link "$HOMED/.heimdall/.wall-cache.json" "[{\"handle\":\"priya\",\"tier\":\"contributed\",\"last_commit_ts\":$(date +%s)}]"
+  uc_lay link "$HOMED/.heimdall/team/kai.json" "{\"name\":\"kai\",\"ts\":$(date +%s)}"
+  # when the session is in my home
+  uc_capture home uc_bar_of "$host" "$HOMED"
+  uc_exit_clean "a session in my home"
+  uc_has "$UC_BASE" "1/3" "a session in my home: the verdict behind the link shows"
+  uc_has "$UC_BASE" "priya" "a session in my home: and so does the wall"
+  uc_has "$UC_BASE" "kai" "a session in my home: and a teammate's heartbeat"
+  uc_notes_kept "a session in my home" "$HOMED/.heimdall"
+  # when it is in a project of mine on another disk, behind a link in that home, and not under git
+  uc_lay file "$TMPD/disk/app/.heimdall/statusline.json" '{"verdict":"deny","passed":2,"total":3,"gate":"lint"}'
+  ln -s "$TMPD/disk" "$HOMED/src"
+  uc_capture project uc_bar_of "$host" "$HOMED/src/app"
+  uc_has "$UC_BASE" "2/3" "a project behind a link of mine: its verdict shows"
+  uc_notes_kept "a project behind a link of mine" "$HOMED/src/app/.heimdall"
+  # when a variable of mine names a file, by a link
+  uc_lay link "$TMPD/state.json" '{"verdict":"pass","passed":4,"total":4,"gate":"lint"}'
+  uc_capture named uc_bar_of "$host" "$HOMED/src/app" HEIMDALL_STATE="$TMPD/state.json"
+  uc_has "$UC_BASE" "4/4" "a file HEIMDALL_STATE names is read through its link"
+
+  # and that is because the bar knows my home: without it, it treats my links like anybody's
+  uc_reworded "$host" "$UC_TMP/homeless" sentinels/hmd_ledger.py 'os.path.samefile(at, os.path.expanduser("~"))' 'False' && {
+    uc_capture homeless uc_bar_of "$UC_TMP/homeless" "$HOMED"
+    uc_lacks "$UC_BASE" "1/3" "mutant caught: a renderer that does not know my home refuses my links"
+  }
+  uc_reworded "$host" "$UC_TMP/homeless-wrapper" bin/heimdall-statusline '-ef "${HOME:-}" ] && return 0' '-ef "" ] && return 0' && {
+    rm -f "$HOMED/.heimdall/.agents-count-cache"
+    uc_capture homeless uc_bar_of "$UC_TMP/homeless-wrapper" "$HOMED"
+    sleep 1
+    if [ -e "$HOMED/.heimdall/.agents-count-cache" ]; then uc_bad "mutant not caught: a wrapper that does not know my home keeps its count there"; else uc_ok "mutant caught: a wrapper that does not know my home keeps no count there"; fi
+  }
 }
 
 # ── git settings ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
