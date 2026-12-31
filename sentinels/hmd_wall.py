@@ -123,7 +123,7 @@ def read_wall(repo, path=None):
     """
     try:
         # numbers as _num() wants them; python before 3.11 takes seconds over an int of a million digits
-        raw = json.loads(LEDGER.read_file(repo or ".", path or wall_cache_path(repo), WALL_LIMIT), parse_int=float)
+        raw = LEDGER.load_json(LEDGER.read_file(repo or ".", path or wall_cache_path(repo), WALL_LIMIT), parse_int=float)
     except Exception:
         return []
     if not isinstance(raw, list):

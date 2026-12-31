@@ -358,10 +358,6 @@ def resolve_cols(data=None):
     return 80   # conservative floor: under-render, never wrap
 
 # ── git branch (cached, NO subprocess) ────────────────────────────────────────
-# Control characters, line breaks and the marks that turn the direction of a text around. git takes some of them in a
-# name, and anybody can write the file a name is read from; the terminal would do what they say.
-_STEERING = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]")
-
 def _git_branch(cwd):
     """The current git branch for `cwd`, read STRAIGHT from `.git/HEAD` — no
     subprocess, no network. Walks up parents until a `.git` (dir OR the worktree
@@ -387,7 +383,7 @@ def _git_branch(cwd):
                     where = line.split(":", 1)[1].strip()
                     head = os.path.join(where, "HEAD")
             if head and os.path.isfile(head):
-                ref = _STEERING.sub("", LEDGER.read_file(where, head, by_links=True).decode("utf-8")).strip()
+                ref = TC.clean(LEDGER.read_file(where, head, by_links=True).decode("utf-8")).strip()
                 if ref.startswith("ref: refs/heads/"):
                     return ref[len("ref: refs/heads/"):].strip() or None
                 return ref[:7] if ref else None   # detached HEAD → short sha
@@ -407,7 +403,7 @@ def _git_branch(cwd):
 def gate_state(cwd):
     p = os.environ.get("HEIMDALL_STATE", os.path.join(cwd, ".heimdall", "statusline.json"))
     try:
-        return json.loads(LEDGER.read_file(cwd, p))
+        return LEDGER.load_json(LEDGER.read_file(cwd, p))
     except Exception:
         return {}
 
@@ -447,7 +443,7 @@ def _identity_cache_read(session_id):
     try:
         fresh = (time.time() - os.path.getmtime(p)) <= IDENTITY_TTL
         with open(p, encoding="utf-8") as f:
-            d = json.load(f)
+            d = LEDGER.load_json(f.read())
         if isinstance(d, dict) and isinstance(d.get("seed"), str) and isinstance(d.get("handle"), str):
             return (d["seed"], d["handle"]), fresh
     except Exception:
@@ -493,7 +489,7 @@ def identity(cwd, fallback, session_id=""):
         if os.access(bin_path, os.X_OK):
             r = subprocess.run([bin_path, "--json"], cwd=cwd, timeout=1.0, env=LEDGER.identity_env(cwd),
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            rec = json.loads(r.stdout.decode("utf-8", "replace") or "{}")
+            rec = LEDGER.load_json(r.stdout.decode("utf-8", "replace") or "{}")
             seed = (rec.get("seed") or "").strip() or None
             handle = (rec.get("handle") or "").strip() or None
     except Exception:
@@ -539,7 +535,7 @@ def _github_handle(cwd, fallback):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         mod.open = lambda path, *_, **__: io.StringIO(LEDGER.read_file(cwd, path).decode("utf-8"))
-        login = mod.local_github_login(cwd, spawn=False)
+        login = TC.clean(mod.local_github_login(cwd, spawn=False))
     except Exception:
         return fallback
     return login.strip() if isinstance(login, str) and login.strip() else fallback
@@ -793,7 +789,7 @@ def roster_presence(cwd):
     """SERVER-synced ONLINE team, served instantly from the short-TTL roster cache."""
     cache = _roster_cache_path(cwd); rows = None
     try:
-        rows = json.loads(LEDGER.read_file(cwd, cache))
+        rows = LEDGER.load_json(LEDGER.read_file(cwd, cache))
     except Exception:
         rows = None
     if not isinstance(rows, list): return []
@@ -832,7 +828,7 @@ def team_presence(cwd, ttl=30):
     now = time.time()
     for beat in beats:
         try:
-            t = json.loads(beat)
+            t = LEDGER.load_json(beat)
         except Exception:
             continue
         if now - t.get("ts", 0) > ttl: continue
@@ -853,7 +849,7 @@ def _pool_swarm_agents():
     """Live roster from agent-pool: status=='active' agents whose PID is still alive."""
     try:
         with open(_agent_pool_file()) as f:
-            pool = json.load(f)
+            pool = LEDGER.load_json(f.read())
     except Exception:
         return [], 0
     if not isinstance(pool, dict): return [], 0
@@ -903,7 +899,8 @@ def active_agy_subagents(cwd=None):
         p = os.path.join(d, n)
         try:
             with open(p, encoding="utf-8") as f:
-                rec = json.load(f)
+                raw = json.load(f)
+            rec = TC.clean(raw)
         except Exception:
             continue
         if not isinstance(rec, dict) or rec.get("status", "active") != "active":
@@ -922,7 +919,7 @@ def active_agy_subagents(cwd=None):
             ttl_val = float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else 900.0
             if now - float(started_ep) > ttl_val:
                 continue
-        rec_repo = rec.get("repo") or ""
+        rec_repo = raw.get("repo") or ""   # a path, so it is taken as it is
         if cwd_real and rec_repo:
             try:
                 if os.path.realpath(rec_repo) != cwd_real:
@@ -1009,7 +1006,7 @@ def agent_tier_map(cwd):
     swarm-row field (surface, gate verdict) already follows."""
     out = {}
     try:
-        data = json.loads(LEDGER.read_file(cwd, _agent_tiers_cache_path(cwd)))
+        data = LEDGER.load_json(LEDGER.read_file(cwd, _agent_tiers_cache_path(cwd)))
     except Exception:
         data = None
     if isinstance(data, dict):
@@ -1081,7 +1078,7 @@ def swarm_claims(cwd):
     now = time.time()
     for claim in claims:
         try:
-            c = json.loads(claim)
+            c = LEDGER.load_json(claim)
         except Exception:
             continue
         if not isinstance(c, dict): continue
@@ -1114,7 +1111,7 @@ def swarm_shared(ns):
         for k, v, exp in conn.execute(
                 "SELECT key, value, expires_at FROM memory WHERE namespace=?", (ns,)):
             if exp is not None and exp < now: continue
-            out[k] = v
+            out[TC.clean(k)] = TC.clean(v)
         conn.close()
     except Exception:
         return {}
@@ -1509,7 +1506,7 @@ def _wall_self_ids(handle, seed):
     for v in (handle, seed, os.environ.get("HMD_HANDLE"), os.environ.get("HMD_HAID"),
               os.environ.get("USER")):
         if v and str(v).strip():
-            ids.add(str(v).strip())
+            ids.add(TC.clean(str(v)).strip())   # as the names they are compared with
     return ids
 
 
@@ -2654,8 +2651,12 @@ def main():
 
     persist_rate_limits(data, float(os.environ.get("HMD_NOW") or time.time()))
 
+    # The directories are used as they are. The rest of the payload is shown, with names in it that the repository gave.
     ws = data.get("workspace") or {}
     cwd = ws.get("current_dir") or data.get("cwd") or os.getcwd()
+    project_dir = ws.get("project_dir")
+    data = TC.clean(data)
+    ws = data.get("workspace") or {}
     model = (data.get("model") or {}).get("display_name") or "Claude"
     cw = data.get("context_window") or {}
     up = cw.get("used_percentage")
@@ -2674,9 +2675,9 @@ def main():
             branch = _git_branch(cwd)
         repo_str = str(repo_name) + (":" + str(branch) if branch else "")
     else:
-        repo_str = os.path.basename(str(cwd).rstrip("/")) or str(cwd)
+        repo_str = TC.clean(os.path.basename(str(cwd).rstrip("/")) or str(cwd))
 
-    fallback = os.environ.get("HMD_HAID") or os.environ.get("USER") or "you"
+    fallback = TC.clean(os.environ.get("HMD_HAID") or os.environ.get("USER") or "you")
     seed, handle = identity(cwd, fallback, session_id)
 
     # legacy verdict for the eye + --widget only.
@@ -2817,7 +2818,6 @@ def main():
     # The code is the repo's, keyed on the directory Claude Code was started in (workspace.project_dir -- what
     # CLAUDE_PROJECT_DIR names for every hook and for `hmd app connect` run from a session), not on the live cwd,
     # which follows a `cd` into a subdirectory and would show another repo path's code there.
-    project_dir = ws.get("project_dir")
     code_dir = project_dir if isinstance(project_dir, str) and project_dir.strip() else cwd
     # The code is SHOWN only while a relay client holds it registered (_code_registered): typed on the phone at any other time it is
     # answered "no open session for that code". Not registered, and no phone paired by it, the hint says how to open one instead.

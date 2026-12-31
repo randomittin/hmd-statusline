@@ -40,11 +40,12 @@ haid = os.environ.get("HMD_HAID") or os.environ.get("USER") or "you"
 label = (os.environ.get("HMD_AGENT_LABEL") or os.environ.get("HMD_SUBAGENT")
          or os.environ.get("CLAUDE_AGENT_NAME") or os.environ.get("CLAUDE_SUBAGENT_TYPE")
          or os.environ.get("AGENT_NAME") or model)
+label = LEDGER.TC.clean(label)
 
 # live gate verdict
 p = os.environ.get("HEIMDALL_STATE") or os.path.join(cwd, ".heimdall", "statusline.json")
 try:
-    st = json.loads(LEDGER.read_file(cwd, p))
+    st = LEDGER.load_json(LEDGER.read_file(cwd, p))
 except Exception:
     st = {}
 verdict = st.get("verdict", "watching")

@@ -73,6 +73,7 @@ stdlib only.
 
 import contextlib
 import hashlib
+import importlib.util
 import itertools
 import json
 import os
@@ -97,6 +98,11 @@ OFFLINE_WINDOW = 7 * 24 * 60 * 60.0   # 7 days
 
 _MOD_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_MOD_DIR)   # <repo>/sentinels/hmd_ledger.py → <repo>
+
+# by path, like hmd_gauge loads it
+_termcaps = importlib.util.spec_from_file_location("hmd_termcaps", os.path.join(_MOD_DIR, "hmd_termcaps.py"))
+TC = importlib.util.module_from_spec(_termcaps)
+_termcaps.loader.exec_module(TC)
 
 # gate/verdict state words → the 3 render states the statusline knows (check/circle/cross).
 _STATE_ALIASES = {
@@ -212,6 +218,12 @@ def read_dir(cwd, path):
     finally:
         os.close(at)
     return out
+
+
+def load_json(raw, **how):
+    """The JSON in `raw`, with every text in it fit to be shown: hmd_termcaps.clean says what that takes out. A path that
+    is compared or opened must not come from here, since a directory may have such characters in its name."""
+    return TC.clean(json.loads(raw, **how))
 
 
 def identity_env(cwd):
@@ -599,13 +611,13 @@ def read_status(session_id, repo=None):
     without being forced onto the new argument. On a cache HIT (< 5s) the cached dict is
     returned without touching either source file; on a MISS the per-repo mirror (falling
     back to the legacy global mirror, then the oldest single-verdict file) is read,
-    normalized, cached, and returned. Never raises — degrades to SAFE_DEFAULT on any fault."""
-    cached = _cache_get(session_id)
-    if cached is not None:
-        return cached
-    data = _read_source(repo if repo is not None else os.getcwd())
-    _cache_put(session_id, data)
-    return data
+    normalized, cached, and returned. Never raises — degrades to SAFE_DEFAULT on any fault.
+    Its texts are fit to be shown (hmd_termcaps.clean); `repo`, a path to compare, is as it was."""
+    data = _cache_get(session_id)
+    if data is None:
+        data = _read_source(repo if repo is not None else os.getcwd())
+        _cache_put(session_id, data)
+    return {k: v if k == "repo" else TC.clean(v) for k, v in data.items()}
 
 
 if __name__ == "__main__":   # tiny CLI for manual inspection: hmd_ledger.py [session_id]
