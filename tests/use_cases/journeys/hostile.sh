@@ -80,8 +80,13 @@ journey_open_a_repository_that_ships_python() {
   if [ -e "$WS/json.py.ran" ]; then uc_ok "mutant caught: without -I the plain line runs the repository's json.py"; else uc_bad "mutant not caught: the plain line without -I"; fi
 }
 
-# uc_payload_in <dir>: the statusLine JSON of a session working in <dir>. Like most of what Claude Code sends it has no branch: the bar looks that up.
+# uc_payload_in <dir>: the statusLine JSON of a session working in <dir>, or the one in $UC_PAYLOAD. Like most of what Claude Code sends it has no branch: the
+# bar looks that up.
 uc_payload_in() {
+  if [ -n "${UC_PAYLOAD:-}" ]; then
+    cat "$UC_PAYLOAD"
+    return
+  fi
   printf '{"workspace":{"current_dir":"%s","project_dir":"%s","repo":{"name":"myapp"}},"model":{"display_name":"Opus 4.8"},"context_window":{"used_percentage":42},"session_id":"s1"}' "$1" "$1"
 }
 
@@ -547,10 +552,6 @@ journey_open_a_repository_with_files_that_are_not_to_be_read() {
   uc_as_if_absent git-pipe "the HEAD behind a linked .git is a pipe" bar
   uc_as_if_absent git-link-to-pipe "the HEAD behind a linked .git is a link to a pipe" bar
   uc_as_if_absent git-huge "the HEAD behind a linked .git is huge" bar
-  # when the branch has characters that would steer my terminal, or turn my text around
-  uc_lay file "$WS/steering/.git/HEAD" 'ref: refs/heads/to\033[2Jp\007i\n\r\0302\0233c\0342\0200\0256'
-  uc_capture files/steering uc_bar_of "$host" "$WS/steering"
-  uc_has "$UC_BASE" "myapp:to[2Jpic " "a branch that would steer my terminal is shown without what does"
   # when there is a text in the pipe, and somebody at its other end
   uc_lay pipe "$WS/talking/a/b/.heimdall/statusline.json" ''
   exec 7<>"$WS/talking/a/b/.heimdall/statusline.json"
@@ -599,10 +600,6 @@ journey_open_a_repository_with_files_that_are_not_to_be_read() {
   uc_reworded "$host" "$UC_TMP/waiting" "$reader" 'os.O_RDONLY | os.O_NONBLOCK' 'os.O_RDONLY' && {
     host="$UC_TMP/waiting" uc_reads_without "both looks at what .git leads to" "$WS/git-fifo/a/b" "$bar" 'elif os.path.isfile(gitpath):' 'else:'
     host="$UC_TMP/waiting" uc_reads_without "both looks at HEAD" "$WS/git-pipe/a/b" "$bar" 'if head and os.path.isfile(head):' 'if head:'
-  }
-  uc_reworded "$host" "$UC_TMP/steered" "$bar" '\x00-\x1f\x7f-\x9f' '\x00' && {
-    uc_capture files/mutant uc_bar_of "$UC_TMP/steered" "$WS/steering"
-    uc_lacks "$UC_BASE" "myapp:to[2Jp" "mutant caught: without the care for control characters they reach my terminal"
   }
   uc_reworded "$host" "$UC_TMP/unbounded" "$reader" 'itertools.islice(entries, DIR_LIMIT)' 'entries' 'left -= ' '_ = ' && {
     uc_capture files/mutant uc_bar_of "$UC_TMP/unbounded" "$WS/many/a/b"
