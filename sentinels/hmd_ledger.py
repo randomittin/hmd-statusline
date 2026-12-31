@@ -116,7 +116,8 @@ SAFE_DEFAULT = {"daemon": "down", "gates": [], "verdict": None,
 # The bar is drawn in whatever repository the session is in, and under the names it reads that may hold anything: a link
 # to a file elsewhere, a pipe nobody writes to, a file without end. What is not a plain file of a sensible size, reached
 # without a link, is an OSError here, and the bar is drawn as if it were absent. A link is followed only where it is the
-# person's own: when the session is in their home, or an environment variable names a file outside the repository.
+# person's own: when the session is in their home, or an environment variable names a file outside the repository. And on
+# the way to git's own directory, which can be anywhere.
 FILE_LIMIT = 64 * 1024     # bytes; the files read here have a few thousand at most (the wall's own: hmd_wall.WALL_LIMIT)
 DIR_LIMIT = 1000           # entries looked at in a directory; its files are read up to 4 * FILE_LIMIT bytes together
 
@@ -181,11 +182,14 @@ def open_dir(cwd, path, make=False):
     return os.open(path, os.O_RDONLY | os.O_DIRECTORY)
 
 
-def read_file(cwd, path, limit=FILE_LIMIT):
-    """The bytes of the file `path` for a session in `cwd`. OSError when it is absent or not to be read."""
+def read_file(cwd, path, limit=FILE_LIMIT, by_links=False):
+    """The bytes of the file `path` for a session in `cwd`. OSError when it is absent or not to be read. With `by_links`
+    the links on the way to it are followed; the file itself may still not be one."""
     top = _top(cwd, path)
     if not top:
         return _read(path, limit)
+    if by_links:
+        return _read(path, limit, no_link=os.O_NOFOLLOW)
     at = _step_in(top, os.path.dirname(os.path.abspath(path)))
     try:
         return _read(os.path.basename(path), limit, at, os.O_NOFOLLOW)

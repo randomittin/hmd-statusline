@@ -39,7 +39,7 @@ Modes:
 """
 import hashlib
 import re as _re_drain
-import sys, os, io, json, time, re, hashlib, importlib.util, subprocess, shlex, contextlib
+import sys, os, io, json, time, re, errno, hashlib, importlib.util, subprocess, shlex, contextlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN_DIR = os.path.normpath(os.path.join(HERE, "..", "bin"))  # heimdall-identity / heimdall-presence
@@ -358,12 +358,18 @@ def resolve_cols(data=None):
     return 80   # conservative floor: under-render, never wrap
 
 # ── git branch (cached, NO subprocess) ────────────────────────────────────────
+# Control characters, line breaks and the marks that turn the direction of a text around. git takes some of them in a
+# name, and anybody can write the file a name is read from; the terminal would do what they say.
+_STEERING = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]")
+
 def _git_branch(cwd):
     """The current git branch for `cwd`, read STRAIGHT from `.git/HEAD` — no
     subprocess, no network. Walks up parents until a `.git` (dir OR the worktree
-    `gitdir:` file) is found, then parses `ref: refs/heads/<branch>` (a detached HEAD
-    → the short sha). Returns None outside any git repo (→ no branch suffix). A file the
-    ledger's reader refuses is as good as absent. Total: any fault degrades to None, never raises."""
+    `gitdir:` file, OR a link to either: git-annex and Google's repo make those) is found,
+    then parses `ref: refs/heads/<branch>` (a detached HEAD → the short sha). Returns None
+    outside any git repo (→ no branch suffix). The git directory can be anywhere, so links
+    are followed to it, but a HEAD the ledger's reader refuses is as good as absent. Total:
+    any fault degrades to None, never raises."""
     try:
         d = os.path.abspath(cwd)
     except Exception:
@@ -376,17 +382,19 @@ def _git_branch(cwd):
                 where, head = d, os.path.join(gitpath, "HEAD")
             elif os.path.isfile(gitpath):
                 # a linked worktree: `.git` is a file `gitdir: <path-to-gitdir>`.
-                line = LEDGER.read_file(d, gitpath).decode("utf-8").strip()
+                line = LEDGER.read_file(d, os.path.realpath(gitpath), by_links=True).decode("utf-8").strip()
                 if line.startswith("gitdir:"):
                     where = line.split(":", 1)[1].strip()
                     head = os.path.join(where, "HEAD")
             if head and os.path.isfile(head):
-                ref = LEDGER.read_file(where, head).decode("utf-8").strip()
+                ref = _STEERING.sub("", LEDGER.read_file(where, head, by_links=True).decode("utf-8")).strip()
                 if ref.startswith("ref: refs/heads/"):
                     return ref[len("ref: refs/heads/"):].strip() or None
                 return ref[:7] if ref else None   # detached HEAD → short sha
-        except OSError:
-            head = None   # refused, so the next .git up decides, as when there is no HEAD
+        except OSError as e:
+            if e.errno not in (None, errno.ELOOP):
+                return None   # there is one, and it cannot be read
+            # refused, so the next .git up decides, as when there is no HEAD
         except Exception:
             return None
         parent = os.path.dirname(d)
@@ -2130,7 +2138,8 @@ def _git_named_off(cwd, env, ends):
                 if rc:
                     raise ValueError("no working tree at " + where)
                 nested = [os.path.join(os.fsdecode(top)[:-1], name) for name in links]
-                todo += [(n, dict(e, GIT_DIR=".git")) for n in nested if os.path.lexists(os.path.join(n, ".git"))]
+                # (one without a .git, or with a link that leads nowhere, is not checked out: git does not look into it)
+                todo += [(n, dict(e, GIT_DIR=".git")) for n in nested if os.path.exists(os.path.join(n, ".git"))]
     if any("=" in key for key in theirs):
         raise ValueError("a filter -c cannot name")
     return [word for key in sorted(theirs) for word in ("-c", key + "=" + mine.get(key, ""))]
