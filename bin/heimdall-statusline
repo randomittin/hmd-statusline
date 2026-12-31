@@ -321,9 +321,29 @@ if [ -n "$AGENTS_BIN" ]; then
     [ $(( AC_NOW_NS - AC_FAIL_MTIME_NS )) -lt "$AC_FAIL_BACKOFF_NS" ] && FAIL_FRESH=1
   fi
 
-  if [ "$AC_FRESH" = 0 ] && [ "$LOCK_FRESH" = 0 ] && [ "$FAIL_FRESH" = 0 ] && mkdir -p "$AC_DIR" 2>/dev/null; then
+  AC_TMP="$AC_CACHE.$$.tmp"
+  AC_SWEPT="$AC_DIR/.cache-sweep-marker"
+  # These notes are kept in the repository the bar is drawn for, which may be
+  # anybody's: it can hold a link under each of their names, as .heimdall itself,
+  # or as a directory on the way there from its top (the nearest directory up
+  # that holds .git; what lies above that is not its doing). True when it holds
+  # none. Asked before each write: a redirection follows a link, and `mv` onto a
+  # link to a directory moves into it. Builtins only, for the render path.
+  _ac_plain() {
+    local note at="$AC_CWD" linked=0
+    [ -L "$AC_DIR" ] && return 1
+    for note in "$AC_CACHE" "$AC_LOCK" "$AC_FAIL" "$AC_TMP" "$AC_SWEPT"; do
+      [ -L "$note" ] && return 1
+    done
+    while [ ! -e "$at/.git" ] && [ ! -L "$at/.git" ]; do
+      [ -L "$at" ] && linked=1
+      case "$at" in */?*) at="${at%/*}" ;; *) return 0 ;; esac
+    done
+    return "$linked"
+  }
+
+  if [ "$AC_FRESH" = 0 ] && [ "$LOCK_FRESH" = 0 ] && [ "$FAIL_FRESH" = 0 ] && _ac_plain && mkdir -p "$AC_DIR" 2>/dev/null; then
     : >"$AC_LOCK" 2>/dev/null
-    AC_TMP="$AC_CACHE.$$.tmp"
     # Publishes via a tmp-write + rename + unconditional lock/tmp cleanup (the
     # final `rm` below runs no matter which branch of the if/else just ran) so
     # a failed refresh never leaves an orphaned tmp file (the exact bug
@@ -350,9 +370,10 @@ if [ -n "$AGENTS_BIN" ]; then
     # second time — they target the identical two paths, never a glob.
     _ac_refresh() {
       local rc
-      trap 'rm -f "$AC_TMP" "$AC_LOCK"' EXIT TERM INT
+      trap '_ac_plain && rm -f "$AC_TMP" "$AC_LOCK"' EXIT TERM INT
       "$@" >"$AC_TMP" 2>/dev/null
       rc=$?
+      _ac_plain || return 0   # the count took its time, and a pull may have brought a link
       if [ "$rc" -eq 0 ] && mv -f "$AC_TMP" "$AC_CACHE" 2>/dev/null; then
         rm -f "$AC_FAIL" 2>/dev/null
       else
@@ -378,16 +399,17 @@ if [ -n "$AGENTS_BIN" ]; then
     # swallowed, since this must never be able to affect a render, only tidy
     # up after one.
     _ac_sweep_stale() {
-      local marker="$AC_DIR/.cache-sweep-marker" now_ns marker_ns every_ns
+      local now_ns marker_ns every_ns
       now_ns="$(_ac_now_ns)"
       case "$now_ns" in ''|*[!0-9]*) now_ns=0 ;; esac
       every_ns=$(( CACHE_SWEEP_EVERY * 1000000000 ))
-      if [ -f "$marker" ]; then
-        marker_ns="$(_ac_mtime_ns "$marker")"
+      if [ -f "$AC_SWEPT" ]; then
+        marker_ns="$(_ac_mtime_ns "$AC_SWEPT")"
         case "$marker_ns" in ''|*[!0-9]*) marker_ns=0 ;; esac
         [ $(( now_ns - marker_ns )) -lt "$every_ns" ] && return 0
       fi
-      : >"$marker" 2>/dev/null || return 0
+      _ac_plain || return 0
+      : >"$AC_SWEPT" 2>/dev/null || return 0
       find "$AC_DIR" -maxdepth 1 \
         \( -name '.agents-count-cache.*.tmp' -o -name '.wall-cache.json.*.tmp' -o -name '.roster-cache*.tmp' \) \
         -mmin +2 -delete 2>/dev/null

@@ -640,11 +640,77 @@ def _sigil_override_seed(seed):
         runs = 0
     return choice if runs >= 5 else seed
 
-# ── presence (opt-out + one coordinated fire-and-forget beat/roster fork) ─────
-def _quiet_rm(path):
-    with contextlib.suppress(OSError):
-        os.remove(path)
+# ── the bar's notes: <cwd>/.heimdall ──────────────────────────────────────────
+# The bar keeps its caches, locks and stamps in the repository it is drawn for, and that repository may be
+# anybody's: it can hold a link under each of these names, or as .heimdall itself. None is followed to write.
+# The directory is opened step by step and held, and its files are made, dated and renamed relative to it, by
+# the render and by the one detached child that fills the caches.
+def _notes_dir(cwd, make=False):
+    """An open descriptor of <cwd>/.heimdall, made first when `make` is set. OSError when that is a link, or when
+    a directory on the way to it from the top of the repository is (the top is the nearest directory up that holds
+    .git; without one, `cwd`). What lies above the top is not the repository's doing and is taken as it comes."""
+    path = top = os.path.abspath(cwd)
+    while not os.path.lexists(os.path.join(top, ".git")):
+        if os.path.dirname(top) == top:
+            top = path
+            break
+        top = os.path.dirname(top)
+    at = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+    for name in os.path.relpath(path, top).split(os.sep) + [".heimdall"]:
+        above = at
+        try:
+            if make and name == ".heimdall":
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(name, dir_fd=above)
+            at = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)
+        finally:
+            os.close(above)
+    return at
 
+def _stamp_note(notes, name):
+    """Date the empty note `name` of the directory `notes` now, made when it is missing. OSError when it is a link."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o666, dir_fd=notes)
+    try:
+        os.utime(fd)
+    finally:
+        os.close(fd)
+
+def _refresh_notes(notes, cwd, refills, env=None, first=()):
+    """ONE detached, fire-and-forget child that runs the commands `first` in `cwd`, then fills caches of the
+    directory `notes`: for each of `refills` [(name, command)] what the command prints in `cwd` becomes the note
+    `name`, in one rename. A lock beside it says a refill is under way. The child starts in `notes` and names its
+    files relative to it, so it writes there and nowhere else, whatever .heimdall has become when it is done."""
+    repo = shlex.quote(os.path.abspath(cwd))
+    pieces = ["(cd %s && %s) >/dev/null 2>&1" % (repo, command) for command in first]
+    made = []
+    for name, command in refills:
+        lock = name + ".lock"; tmp = name + ".%d.tmp" % os.getpid()
+        try:
+            _stamp_note(notes, lock)
+            made.append(lock)
+            os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=notes))   # new, so no link
+            made.append(tmp)
+        except Exception:
+            continue
+        # `rm -f` the TEMP as well as the lock. The `&&` short-circuits when the refresh
+        # exits non-zero, so `mv` never runs — and without this the temp is orphaned on
+        # EVERY failed background refresh. Measured before the fix: 1163 orphaned
+        # `.roster-cache.json.<pid>.tmp` files beside a single live cache, on a statusline
+        # that respawns this on every prompt.
+        # `[ ! -d ]`: a rename replaces a link, but `mv` onto a link to a directory moves INTO that directory.
+        pieces.append("(cd %s && %s) > %s 2>/dev/null && [ ! -d %s ] && mv -f %s %s; rm -f %s %s" %
+                      (repo, command, tmp, name, tmp, name, tmp, lock))
+    if not pieces: return
+    try:
+        subprocess.Popen(["/bin/sh", "-c", "; ".join(pieces)], env=env, preexec_fn=lambda: os.fchdir(notes),
+                         start_new_session=True, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    except Exception:
+        for name in made:
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=notes)
+
+# ── presence (opt-out + one coordinated fire-and-forget beat/roster fork) ─────
 def _roster_cache_path(cwd): return os.path.join(cwd, ".heimdall", ".roster-cache.json")
 def _beat_stamp_path(cwd): return os.path.join(cwd, ".heimdall", ".beat-stamp")
 
@@ -705,54 +771,26 @@ def _spawn_presence(cwd, handle, verdict, present=True):
     if not beat_due and not roster_due and not wall_due:
         return
     try:
-        os.makedirs(os.path.join(cwd, ".heimdall"), exist_ok=True)
+        notes = _notes_dir(cwd, make=True)
     except Exception:
         return
-    pieces = []; env = dict(os.environ)
-    if beat_due:
-        try:
-            open(stamp, "w").close()
-        except Exception:
-            beat_due = False
-    if beat_due:
-        pv = {"pass": "pass", "deny": "deny", "scanning": "working",
-              "watching": "watching"}.get(verdict, "working")
-        env["HMD_HANDLE"] = handle or ""; env["HMD_VERDICT"] = pv
-        pieces.append("%s beat >/dev/null 2>&1" % shlex.quote(bin_path))
-    if roster_due:
-        try:
-            open(lock, "w").close()
-        except Exception:
-            roster_due = False
-    if roster_due:
-        tmp = cache + ".%d.tmp" % os.getpid()
-        # `rm -f` the TEMP as well as the lock. The `&&` short-circuits when the refresh
-        # exits non-zero, so `mv` never runs — and without this the temp is orphaned on
-        # EVERY failed background refresh. Measured before the fix: 1163 orphaned
-        # `.roster-cache.json.<pid>.tmp` files beside a single live cache, on a statusline
-        # that respawns this on every prompt.
-        pieces.append("%s roster --json > %s 2>/dev/null && mv -f %s %s; rm -f %s %s" %
-                      (shlex.quote(bin_path), shlex.quote(tmp), shlex.quote(tmp),
-                       shlex.quote(cache), shlex.quote(tmp), shlex.quote(lock)))
-    if wall_due:
-        try:
-            open(wlock, "w").close()
-        except Exception:
-            wall_due = False
-    if wall_due:
-        wtmp = wall_cache + ".%d.tmp" % os.getpid()
-        pieces.append("%s %s --repo %s --blocking > %s 2>/dev/null && mv -f %s %s; rm -f %s %s" %
-                      (shlex.quote(sys.executable or "python3"), shlex.quote(roster_lib),
-                       shlex.quote(cwd), shlex.quote(wtmp), shlex.quote(wtmp),
-                       shlex.quote(wall_cache), shlex.quote(wtmp), shlex.quote(wlock)))
-    if not pieces: return
     try:
-        subprocess.Popen(["/bin/sh", "-c", "; ".join(pieces)], cwd=cwd, env=env,
-                         start_new_session=True, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-    except Exception:
-        if roster_due: _quiet_rm(lock)
-        if wall_due: _quiet_rm(wlock)
+        first = []; refills = []; env = dict(os.environ)
+        if beat_due:
+            with contextlib.suppress(Exception):
+                _stamp_note(notes, os.path.basename(stamp))
+                pv = {"pass": "pass", "deny": "deny", "scanning": "working",
+                      "watching": "watching"}.get(verdict, "working")
+                env["HMD_HANDLE"] = handle or ""; env["HMD_VERDICT"] = pv
+                first.append("%s beat" % shlex.quote(bin_path))
+        if roster_due:
+            refills.append((os.path.basename(cache), "%s roster --json" % shlex.quote(bin_path)))
+        if wall_due:
+            refills.append((os.path.basename(wall_cache), "%s %s --repo %s --blocking" %
+                            (shlex.quote(sys.executable or "python3"), shlex.quote(roster_lib), shlex.quote(cwd))))
+        _refresh_notes(notes, cwd, refills, env, first)
+    finally:
+        os.close(notes)
 
 def roster_presence(cwd):
     """SERVER-synced ONLINE team, served instantly from the short-TTL roster cache."""
@@ -958,21 +996,14 @@ def _spawn_agent_tiers_refresh(cwd):
         return
     if fresh or locked: return
     try:
-        os.makedirs(os.path.join(cwd, ".heimdall"), exist_ok=True)
-        open(lock, "w").close()
+        notes = _notes_dir(cwd, make=True)
     except Exception:
         return
-    tmp = cache + ".%d.tmp" % os.getpid()
-    cmd = ("%s agents --json --repo %s > %s 2>/dev/null && mv -f %s %s; rm -f %s %s" %
-           (shlex.quote(bin_path), shlex.quote(cwd), shlex.quote(tmp), shlex.quote(tmp),
-            shlex.quote(cache), shlex.quote(tmp), shlex.quote(lock)))
     try:
-        subprocess.Popen(["/bin/sh", "-c", cmd], cwd=cwd, env=dict(os.environ),
-                          start_new_session=True, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-    except Exception:
-        try: os.remove(lock)
-        except Exception: pass
+        _refresh_notes(notes, cwd, [(os.path.basename(cache), "%s agents --json --repo %s" %
+                                     (shlex.quote(bin_path), shlex.quote(cwd)))])
+    finally:
+        os.close(notes)
 
 def agent_tier_map(cwd):
     """Best-effort {agent_name: row} from the cached `heimdall-tier agents --json`
@@ -2224,7 +2255,11 @@ def badge_offer_notice(cwd, width=None):
     if width is not None and vis(note) > width:
         return ""
     try:
-        fd = os.open(stamp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        notes = _notes_dir(cwd)
+        try:
+            fd = os.open(".badge-offer", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=notes)
+        finally:
+            os.close(notes)
         try:
             os.write(fd, (json.dumps({"count": n, "epoch": int(time.time())}) + "\n").encode())
         finally:
