@@ -39,7 +39,7 @@ Modes:
 """
 import hashlib
 import re as _re_drain
-import sys, os, json, time, re, hashlib, importlib.util, subprocess, shlex, contextlib
+import sys, os, io, json, time, re, hashlib, importlib.util, subprocess, shlex, contextlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN_DIR = os.path.normpath(os.path.join(HERE, "..", "bin"))  # heimdall-identity / heimdall-presence
@@ -362,8 +362,8 @@ def _git_branch(cwd):
     """The current git branch for `cwd`, read STRAIGHT from `.git/HEAD` — no
     subprocess, no network. Walks up parents until a `.git` (dir OR the worktree
     `gitdir:` file) is found, then parses `ref: refs/heads/<branch>` (a detached HEAD
-    → the short sha). Returns None outside any git repo (→ no branch suffix). Total:
-    any fault degrades to None, never raises."""
+    → the short sha). Returns None outside any git repo (→ no branch suffix). A file the
+    ledger's reader refuses is as good as absent. Total: any fault degrades to None, never raises."""
     try:
         d = os.path.abspath(cwd)
     except Exception:
@@ -373,19 +373,20 @@ def _git_branch(cwd):
         head = None
         try:
             if os.path.isdir(gitpath):
-                head = os.path.join(gitpath, "HEAD")
+                where, head = d, os.path.join(gitpath, "HEAD")
             elif os.path.isfile(gitpath):
                 # a linked worktree: `.git` is a file `gitdir: <path-to-gitdir>`.
-                with open(gitpath, "r", encoding="utf-8") as f:
-                    line = f.read().strip()
+                line = LEDGER.read_file(d, gitpath).decode("utf-8").strip()
                 if line.startswith("gitdir:"):
-                    head = os.path.join(line.split(":", 1)[1].strip(), "HEAD")
+                    where = line.split(":", 1)[1].strip()
+                    head = os.path.join(where, "HEAD")
             if head and os.path.isfile(head):
-                with open(head, "r", encoding="utf-8") as f:
-                    ref = f.read().strip()
+                ref = LEDGER.read_file(where, head).decode("utf-8").strip()
                 if ref.startswith("ref: refs/heads/"):
                     return ref[len("ref: refs/heads/"):].strip() or None
                 return ref[:7] if ref else None   # detached HEAD → short sha
+        except OSError:
+            head = None   # refused, so the next .git up decides, as when there is no HEAD
         except Exception:
             return None
         parent = os.path.dirname(d)
@@ -398,8 +399,7 @@ def _git_branch(cwd):
 def gate_state(cwd):
     p = os.environ.get("HEIMDALL_STATE", os.path.join(cwd, ".heimdall", "statusline.json"))
     try:
-        with open(p) as f:
-            return json.load(f)
+        return json.loads(LEDGER.read_file(cwd, p))
     except Exception:
         return {}
 
@@ -483,7 +483,7 @@ def identity(cwd, fallback, session_id=""):
     bin_path = os.path.join(BIN_DIR, "heimdall-identity")
     try:
         if os.access(bin_path, os.X_OK):
-            r = subprocess.run([bin_path, "--json"], cwd=cwd, timeout=1.0,
+            r = subprocess.run([bin_path, "--json"], cwd=cwd, timeout=1.0, env=LEDGER.identity_env(cwd),
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             rec = json.loads(r.stdout.decode("utf-8", "replace") or "{}")
             seed = (rec.get("seed") or "").strip() or None
@@ -520,11 +520,17 @@ def _github_handle(cwd, fallback):
     already warms this exact cache file — the signal simply lands on a later prompt. A
     missing `gh`, an unauthenticated or rate-limited one, no network, and a cold cache all
     resolve to '' and fall back, so Row1 degrades to the previous handle and is NEVER blank.
-    Never raises: a broken or absent roster lib is just another way to have no signal."""
+    Never raises: a broken or absent roster lib is just another way to have no signal.
+
+    That cache is in the repository. The lib makes the directory when it is missing, so it is
+    not asked where a link leads there, and what it opens it gets from the ledger's reader."""
     try:
+        with contextlib.suppress(FileNotFoundError):
+            os.close(_notes_dir(cwd))
         spec = importlib.util.spec_from_file_location("hmd_repo_roster", _ROSTER_LIB)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        mod.open = lambda path, *_, **__: io.StringIO(LEDGER.read_file(cwd, path).decode("utf-8"))
         login = mod.local_github_login(cwd, spawn=False)
     except Exception:
         return fallback
@@ -642,34 +648,18 @@ def _sigil_override_seed(seed):
 
 # ── the bar's notes: <cwd>/.heimdall ──────────────────────────────────────────
 # The bar keeps its caches, locks and stamps in the repository it is drawn for, and that repository may be
-# anybody's: it can hold a link under each of these names, or as .heimdall itself. None is followed to write.
-# The directory is opened step by step and held, and its files are made, dated and renamed relative to it, by
-# the render and by the one detached child that fills the caches.
+# anybody's: it can hold a link or a pipe under each of these names, or a link as .heimdall itself. None is
+# followed to write, or waited for. The directory is opened step by step and held, and its files are made, dated
+# and renamed relative to it, by the render and by the one detached child that fills the caches.
 def _notes_dir(cwd, make=False):
-    """An open descriptor of <cwd>/.heimdall, made first when `make` is set. OSError when that is a link, or when
-    a directory on the way to it from the top of the repository is (the top is the nearest directory up that holds
-    .git; without one, `cwd`). What lies above the top is not the repository's doing and is taken as it comes."""
-    path = top = os.path.abspath(cwd)
-    while not os.path.lexists(os.path.join(top, ".git")):
-        if os.path.dirname(top) == top:
-            top = path
-            break
-        top = os.path.dirname(top)
-    at = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
-    for name in os.path.relpath(path, top).split(os.sep) + [".heimdall"]:
-        above = at
-        try:
-            if make and name == ".heimdall":
-                with contextlib.suppress(FileExistsError):
-                    os.mkdir(name, dir_fd=above)
-            at = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)
-        finally:
-            os.close(above)
-    return at
+    """An open descriptor of <cwd>/.heimdall, made first when `make` is set. OSError when the repository has a link
+    in its place or on the way there."""
+    return LEDGER.open_dir(cwd, os.path.join(cwd, ".heimdall"), make)
 
 def _stamp_note(notes, name):
-    """Date the empty note `name` of the directory `notes` now, made when it is missing. OSError when it is a link."""
-    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o666, dir_fd=notes)
+    """Date the empty note `name` of the directory `notes` now, made when it is missing. OSError when it is a link,
+    or a pipe nobody reads."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666, dir_fd=notes)
     try:
         os.utime(fd)
     finally:
@@ -721,8 +711,7 @@ def _presence_state(cwd):
         if os.path.exists(gp):
             present = False
     try:
-        with open(os.path.join(cwd, ".heimdall", "presence.json")) as f:
-            st = json.load(f)
+        st = json.loads(LEDGER.read_file(cwd, os.path.join(cwd, ".heimdall", "presence.json")))
         if isinstance(st, dict):
             if st.get("enabled") is False: present = False
             if st.get("files") is False: files_shown = False
@@ -796,8 +785,7 @@ def roster_presence(cwd):
     """SERVER-synced ONLINE team, served instantly from the short-TTL roster cache."""
     cache = _roster_cache_path(cwd); rows = None
     try:
-        with open(cache) as f:
-            rows = json.load(f)
+        rows = json.loads(LEDGER.read_file(cwd, cache))
     except Exception:
         rows = None
     if not isinstance(rows, list): return []
@@ -828,17 +816,15 @@ def team_presence(cwd, ttl=30):
     """Prefer the SERVER roster, else local .heimdall/team/*.json heartbeats."""
     roster = roster_presence(cwd)
     if roster: return roster
-    d = os.path.join(cwd, ".heimdall", "team"); out = []
+    out = []
     try:
-        names = os.listdir(d)
+        beats = LEDGER.read_dir(cwd, os.path.join(cwd, ".heimdall", "team"))
     except Exception:
         return out
     now = time.time()
-    for n in names:
-        if not n.endswith(".json"): continue
+    for beat in beats:
         try:
-            with open(os.path.join(d, n)) as f:
-                t = json.load(f)
+            t = json.loads(beat)
         except Exception:
             continue
         if now - t.get("ts", 0) > ttl: continue
@@ -1015,8 +1001,7 @@ def agent_tier_map(cwd):
     swarm-row field (surface, gate verdict) already follows."""
     out = {}
     try:
-        with open(_agent_tiers_cache_path(cwd)) as f:
-            data = json.load(f)
+        data = json.loads(LEDGER.read_file(cwd, _agent_tiers_cache_path(cwd)))
     except Exception:
         data = None
     if isinstance(data, dict):
@@ -1080,17 +1065,15 @@ def swarm_claims(cwd):
     HEIMDALL_PLANNING_DIR (tests + non-default checkouts), else <cwd>/.planning.
     TTL-expired claims are skipped so a stale surface never renders."""
     base = os.environ.get("HEIMDALL_PLANNING_DIR") or os.path.join(cwd, ".planning")
-    d = os.path.join(base, "ledger", "claims")
     out = {}
     try:
-        names = os.listdir(d)
+        claims = LEDGER.read_dir(cwd, os.path.join(base, "ledger", "claims"))
     except Exception:
         return out
     now = time.time()
-    for n in names:
-        if not n.endswith(".json"): continue
+    for claim in claims:
         try:
-            with open(os.path.join(d, n)) as f: c = json.load(f)
+            c = json.loads(claim)
         except Exception:
             continue
         if not isinstance(c, dict): continue
@@ -2269,19 +2252,18 @@ def update_notice():
 # one-shot moment, so it belongs to the merge that crosses the line and to no other.
 BADGE_OFFER_AT = 10
 
-def _proven_merges(beats_path):
-    """Count of `pass` verdicts in a beats.log — one `<iso-ts>\\t<verdict>\\t<file>` line per
-    gated commit. Byte-wise and streaming: a half-written or binary-garbled line can never
-    raise, and the file is never held in memory. This is the SAME reader shape as
-    bin/heimdall-badge:59-63 and bin/heimdall-clip:61-65, so the HUD's number and the
-    number `hmd badge` prints cannot drift apart. Any fault → None (never a false count)."""
+def _proven_merges(cwd):
+    """Count of `pass` verdicts in this repo's beats.log — one `<iso-ts>\\t<verdict>\\t<file>` line
+    per gated commit. Byte-wise: a half-written or binary-garbled line can never raise. This is
+    the SAME reader shape as bin/heimdall-badge:59-63 and bin/heimdall-clip:61-65, so the HUD's
+    number and the number `hmd badge` prints cannot drift apart. Any fault → None (never a false
+    count), and so is a log the ledger's reader finds too large: that is long past the offer."""
     try:
         n = 0
-        with open(beats_path, "rb") as f:
-            for raw in f:
-                parts = raw.split(b"\t")
-                if len(parts) >= 2 and parts[1].strip() == b"pass":
-                    n += 1
+        for raw in LEDGER.read_file(cwd, os.path.join(cwd, ".heimdall", "receipts", "beats.log")).split(b"\n"):
+            parts = raw.split(b"\t")
+            if len(parts) >= 2 and parts[1].strip() == b"pass":
+                n += 1
         return n
     except Exception:
         return None
@@ -2313,7 +2295,7 @@ def badge_offer_notice(cwd, width=None):
             return ""
     except Exception:
         return ""
-    n = _proven_merges(os.path.join(hd, "receipts", "beats.log"))
+    n = _proven_merges(cwd)
     if n != BADGE_OFFER_AT:
         return ""
     note = (f"{GR}🛡 {n} proven merges{X} {FAINT}·{X} {DIM}hmd badge{X} "

@@ -17,8 +17,11 @@ HMD_JSON="$JSON" python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PY' 2>/dev/null 
 import os, json, importlib.util
 
 HERE = os.environ["HMD_SIGIL_DIR"]
-spec = importlib.util.spec_from_file_location("hmd_sigil", os.path.join(HERE, "hmd_sigil.py"))
-SIG = importlib.util.module_from_spec(spec); spec.loader.exec_module(SIG)
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + ".py"))
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod
+SIG, LEDGER = load("hmd_sigil"), load("hmd_ledger")
 
 CY="\033[38;2;34;211;238m"; GR="\033[38;2;34;197;94m"; RD="\033[38;2;239;68;68m"
 AM="\033[38;2;245;158;11m"; DIM="\033[38;2;90;100;114m"; B="\033[1m"; X="\033[0m"
@@ -41,7 +44,7 @@ label = (os.environ.get("HMD_AGENT_LABEL") or os.environ.get("HMD_SUBAGENT")
 # live gate verdict
 p = os.environ.get("HEIMDALL_STATE") or os.path.join(cwd, ".heimdall", "statusline.json")
 try:
-    with open(p) as f: st = json.load(f)
+    st = json.loads(LEDGER.read_file(cwd, p))
 except Exception:
     st = {}
 verdict = st.get("verdict", "watching")
