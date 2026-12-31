@@ -2103,15 +2103,28 @@ def _git(calls, ends):
             run.kill(); run.wait(); run.stdout.close()   # nothing to kill once it has answered
 
 
+def _may_be_there(path):
+    """Whether something is at `path`, if only a link that leads nowhere. Yes, too, when I cannot tell, for git may find
+    what I do not: it goes to a submodule step by step, where the whole path can be too long for the system, and a link
+    can lead each program elsewhere."""
+    try:
+        os.lstat(path)
+    except OSError as e:
+        return e.errno not in (errno.ENOENT, errno.ENOTDIR)
+    return True
+
+
 def _git_named_off(cwd, env, ends):
     """The -c options that turn off every filter the repository at `cwd` sets for itself, and every one set by a
-    repository nested in it: `git status` looks into a submodule by that one's own settings.
+    repository nested in it: `git status` looks into a submodule by that one's own settings. With them come the
+    options for `status`: when git cannot tell for a submodule, for whatever reason, it is to look into none.
 
     A filter is a program the settings name and the attributes choose, so no one option covers them all: git is
     asked what is set, and by whom. What the person set (system, global, command line) stays in force, also where
     the repository replaced it; the rest is emptied, which is no filter. The extensions git-lfs takes from the
-    settings are programs too and go the same way. Raises when git cannot tell, or when -c cannot carry a name."""
-    mine = {}; theirs = set(); todo = [(cwd, env)]
+    settings are programs too and go the same way. Raises when git cannot tell for the repository itself, or when -c
+    cannot carry a name."""
+    mine = {}; theirs = set(); todo = [(cwd, env)]; skip = []
     while todo:
         repos, todo = todo[:8], todo[8:]   # side by side: one after another, a dozen submodules use up the wait
         said = _git([(where, e, args) for where, e in repos for args in (_GIT_SETTINGS, _GIT_FILES)], ends)
@@ -2121,7 +2134,10 @@ def _git_named_off(cwd, env, ends):
                 (settings, rc), = _git([(where, e, plain)], ends)
                 settings = b"".join(b"local\0" + s + b"\0" for s in settings.split(b"\0")[:-1])
             if rc not in (0, 1) or files_rc:   # 1: nothing of the kind is set
-                raise ValueError("git cannot tell what is set in " + where)
+                if where == cwd:
+                    raise ValueError("git cannot tell what is set in " + where)
+                skip = ["--ignore-submodules=dirty"]
+                continue
             words = os.fsdecode(settings).split("\0")
             for scope, word in zip(words[::2], words[1::2]):
                 key, _, value = word.partition("\n")
@@ -2135,11 +2151,11 @@ def _git_named_off(cwd, env, ends):
                 if rc:
                     raise ValueError("no working tree at " + where)
                 nested = [os.path.join(os.fsdecode(top)[:-1], name) for name in links]
-                # (one without a .git, or with a link that leads nowhere, is not checked out: git does not look into it)
-                todo += [(n, dict(e, GIT_DIR=".git")) for n in nested if os.path.exists(os.path.join(n, ".git"))]
+                # (one without a .git is not checked out: git does not look into it)
+                todo += [(n, dict(e, GIT_DIR=".git")) for n in nested if _may_be_there(os.path.join(n, ".git"))]
     if any("=" in key for key in theirs):
         raise ValueError("a filter -c cannot name")
-    return [word for key in sorted(theirs) for word in ("-c", key + "=" + mine.get(key, ""))]
+    return [word for key in sorted(theirs) for word in ("-c", key + "=" + mine.get(key, ""))], skip
 
 
 def _gitcount_cache_path(cwd):
@@ -2164,8 +2180,8 @@ def git_counts(cwd):
     result = None
     try:
         where = str(cwd); env = dict(os.environ, **_GIT_ENV)
-        off = _git_named_off(where, env, time.monotonic() + GIT_WAIT_S)
-        (out, rc), = _git([(where, env, (*off, "status", "--porcelain"))], time.monotonic() + GIT_WAIT_S)
+        off, skip = _git_named_off(where, env, time.monotonic() + GIT_WAIT_S)
+        (out, rc), = _git([(where, env, (*off, "status", "--porcelain", *skip))], time.monotonic() + GIT_WAIT_S)
         if rc == 0:
             staged = modified = 0
             for line in out.decode("utf-8", "replace").splitlines():
