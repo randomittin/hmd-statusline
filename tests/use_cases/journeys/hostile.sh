@@ -422,6 +422,7 @@ uc_repo_with() {
   printf 'ref: refs/heads/by-name\n' >"$TMPD/gitdir/HEAD"
   [ "$1" = none ] && return 0
   while IFS='|' read -r name text; do
+    case "$1 $name" in "link a/.git") continue ;; esac   # that one is followed, since the git directory can be anywhere
     case "${3:-$name}" in "$name") uc_lay "$1" "$2/$name" "$text" ;; esac
   done <<<"$(uc_told)"
   find "$2" "$TMPD"/mine.* ! -type d -exec touch -t 203001010000 {} + 2>/dev/null
@@ -518,8 +519,7 @@ journey_open_a_repository_with_files_that_are_not_to_be_read() {
   # when the directories they are in are links, or the ones in those, or one on the way there
   uc_repo_with file "$WS/theirs"
   uc_repo_with none "$WS/parent"
-  for name in .heimdall .planning .git; do ln -s "$WS/theirs/a/b/$name" "$WS/parent/a/b/$name"; done
-  ln -s "$WS/theirs/gitdir" "$WS/parent/gitdir"
+  for name in .heimdall .planning; do ln -s "$WS/theirs/a/b/$name" "$WS/parent/a/b/$name"; done
   uc_draw_in parent "$WS/parent/a/b"
   uc_as_if_absent parent "their directories are links"
   uc_repo_with none "$WS/within"
@@ -534,6 +534,23 @@ journey_open_a_repository_with_files_that_are_not_to_be_read() {
   ln -s "$TMPD/elsewhere" "$WS/way/pkg"
   uc_draw_in way "$WS/way/pkg"
   uc_as_if_absent way "a directory on the way is a link" "bar line"   # with a team, who I am is looked up where the bar runs, which is past the link
+  # when .git is a link, which is followed, but to a pipe, or to a directory whose HEAD is not to be read
+  uc_lay pipe "$TMPD/git-fifo" ''
+  for how in fifo link pipe link-to-pipe huge; do
+    [ "$how" = fifo ] || uc_lay "$how" "$TMPD/git-$how/HEAD" 'ref: refs/heads/theirs'
+    uc_repo_with none "$WS/git-$how"
+    ln -s "$TMPD/git-$how" "$WS/git-$how/a/b/.git"
+    uc_capture "files/git-$how-bar" uc_bar_of "$host" "$WS/git-$how/a/b"
+  done
+  uc_as_if_absent git-fifo ".git is a link to a pipe" bar
+  uc_as_if_absent git-link "the HEAD behind a linked .git is a link" bar
+  uc_as_if_absent git-pipe "the HEAD behind a linked .git is a pipe" bar
+  uc_as_if_absent git-link-to-pipe "the HEAD behind a linked .git is a link to a pipe" bar
+  uc_as_if_absent git-huge "the HEAD behind a linked .git is huge" bar
+  # when the branch has characters that would steer my terminal, or turn my text around
+  uc_lay file "$WS/steering/.git/HEAD" 'ref: refs/heads/to\033[2Jp\007i\n\r\0302\0233c\0342\0200\0256'
+  uc_capture files/steering uc_bar_of "$host" "$WS/steering"
+  uc_has "$UC_BASE" "myapp:to[2Jpic " "a branch that would steer my terminal is shown without what does"
   # when there is a text in the pipe, and somebody at its other end
   uc_lay pipe "$WS/talking/a/b/.heimdall/statusline.json" ''
   exec 7<>"$WS/talking/a/b/.heimdall/statusline.json"
@@ -577,6 +594,16 @@ journey_open_a_repository_with_files_that_are_not_to_be_read() {
   uc_reads_without "the wrapper's bound on a count" "$WS/huge/a/b" "$wrapper" '|??????????*)' ')'
   uc_reads_without "the wrapper's bound on what it reads" "$WS/endless/a/b" "$wrapper" "read -r -d '' -n 16" 'read -r'
   uc_reads_without "the wrapper's look for a pipe" "$WS/stamps/a/b" "$wrapper" '[ -e "$note" ] && [ ! -f "$note" ] && return 1' ':'
+  uc_reads_without "the refusal of a HEAD that is a link" "$WS/git-link/a/b" "$reader" 'no_link=os.O_NOFOLLOW' 'no_link=0'
+  uc_reads_without "the limit" "$WS/git-huge/a/b" "$reader" ' or found.st_size > limit' ''
+  uc_reworded "$host" "$UC_TMP/waiting" "$reader" 'os.O_RDONLY | os.O_NONBLOCK' 'os.O_RDONLY' && {
+    host="$UC_TMP/waiting" uc_reads_without "both looks at what .git leads to" "$WS/git-fifo/a/b" "$bar" 'elif os.path.isfile(gitpath):' 'else:'
+    host="$UC_TMP/waiting" uc_reads_without "both looks at HEAD" "$WS/git-pipe/a/b" "$bar" 'if head and os.path.isfile(head):' 'if head:'
+  }
+  uc_reworded "$host" "$UC_TMP/steered" "$bar" '\x00-\x1f\x7f-\x9f' '\x00' && {
+    uc_capture files/mutant uc_bar_of "$UC_TMP/steered" "$WS/steering"
+    uc_lacks "$UC_BASE" "myapp:to[2Jp" "mutant caught: without the care for control characters they reach my terminal"
+  }
   uc_reworded "$host" "$UC_TMP/unbounded" "$reader" 'itertools.islice(entries, DIR_LIMIT)' 'entries' 'left -= ' '_ = ' && {
     uc_capture files/mutant uc_bar_of "$UC_TMP/unbounded" "$WS/many/a/b"
     uc_has "$UC_BASE" "+1195" "mutant caught: without the limit on a directory the bar reads all 1,200"
@@ -821,6 +848,18 @@ exec ${p:-cat}')" >"$HOMED/.gitconfig"
   uc_status_of "$patient" "$WS/equals"
   uc_nothing_ran "a filter the command line cannot name"
 
+  # and in a copy whose git directories are elsewhere, behind links
+  cp -R "$bad" "$WS/linked"
+  mkdir "$WS/linked/.git/modules"
+  mv "$WS/linked/lib/.git" "$WS/linked/.git/modules/lib"
+  ln -s ../.git/modules/lib "$WS/linked/lib/.git"
+  mv "$WS/linked/.git" "$TMPD/linked.git"
+  ln -s "$TMPD/linked.git" "$WS/linked/.git"
+  uc_status_of "$patient" "$WS/linked"
+  uc_same_bytes "$UC_TMP/git/patient-twin" "$UC_BASE" "git directories behind links: the same bar"
+  rm -f "$TMPD/ran.mine"
+  uc_nothing_ran "git directories behind links"
+
   # and the checks are not blind: take one protection away, and the program it held back runs
   uc_runs_without "the override of the file monitor" "$bad" "fsmonitor submodule-fsmonitor" '"-c", "core.fsmonitor=", ' ''
   uc_runs_without "the override of the file monitor" "$bad/nest" nested-bare-repository '"-c", "core.fsmonitor=", ' ''
@@ -847,4 +886,76 @@ exec ${p:-cat}')" >"$HOMED/.gitconfig"
   uc_status_of "$patient" "$bad"
   uc_same_bytes "$UC_TMP/git/patient-twin" "$UC_BASE" "an older git: the same bar"
   uc_nothing_ran "an older git"
+}
+
+# ── a git directory that is elsewhere ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+# "The git directory of my repository is somewhere else, and .git is a link to it: I moved it, or git-annex or Google's repo put it there. My status line shows
+# my branch and my counts all the same."
+journey_work_where_dot_git_is_a_link() {
+  local host bar alone outer places place shows
+  uc_world
+  uc_more_tools
+  bar=sentinels/hmd-statusline.py
+  host="$UC_TMP/linked-host"
+  uc_plugin "$UC_TMP/linked-plugin"
+  uc_reworded "$UC_TMP/linked-plugin" "$host" "$bar" 'GIT_WAIT_S = 0.6' 'GIT_WAIT_S = 30' || return   # a busy machine can need it
+  # given a repository and a second working tree of it, and one with a submodule, each on a branch of its own and with something changed
+  alone="$WS/alone"
+  outer="$WS/outer"
+  uc_repo "$alone"
+  uc_git "$alone" checkout -q -b alone-topic
+  uc_git "$alone" worktree add -q -b tree-topic "$WS/tree"
+  printf 'more\n' >>"$WS/tree/changed.txt"
+  uc_repo "$outer/lib"
+  uc_git "$outer/lib" checkout -q -b lib-topic
+  mkdir "$outer/lib/deep"
+  uc_repo "$outer"
+  uc_git "$outer" checkout -q -b outer-topic
+  places='alone|alone-topic ~1
+tree|tree-topic ~1
+outer|outer-topic ~2
+outer/lib|lib-topic ~1
+outer/lib/deep|lib-topic ~1'
+  while IFS='|' read -r place shows; do
+    uc_capture "linked/in-place/$place" uc_bar_of "$host" "$WS/$place"
+    uc_has "$UC_BASE" "myapp:$shows " "$place: my branch and my counts show"
+  done <<<"$places"
+  # when the git directories are put elsewhere and links are left, for the submodule as git-annex does it
+  mkdir "$TMPD/disk" "$outer/.git/modules"
+  mv "$alone/.git" "$TMPD/disk/alone.git"
+  ln -s "$TMPD/disk/alone.git" "$alone/.git"
+  mv "$outer/lib/.git" "$outer/.git/modules/lib"
+  ln -s ../.git/modules/lib "$outer/lib/.git"
+  while IFS='|' read -r place shows; do
+    uc_capture "linked/moved/$place" uc_bar_of "$host" "$WS/$place"
+    uc_same_bytes "$UC_TMP/linked/in-place/$place" "$UC_BASE" "$place, once its git directory is behind a link: the same bar"
+  done <<<"$places"
+  # when .git is a link to the file that says where the git directory is
+  mkdir "$WS/twin"
+  ln -s ../tree/.git "$WS/twin/.git"
+  uc_capture linked/twin uc_bar_of "$host" "$WS/twin"
+  uc_has "$UC_BASE" "myapp:tree-topic ~2 " "a link to the file of a second working tree: its branch, and the counts of what is here"
+  # when the link of the submodule leads nowhere: to git it is one that is not checked out
+  rm "$outer/lib/.git"
+  ln -s ../.git/modules/gone "$outer/lib/.git"
+  uc_capture linked/gone uc_bar_of "$host" "$outer"
+  uc_has "$UC_BASE" "myapp:outer-topic ~1 " "a submodule whose link leads nowhere: the counts are those without it"
+  # when I may not read the HEAD of a repository inside another one (root may)
+  if [ "$(id -u)" != 0 ]; then
+    mkdir "$outer/private"
+    uc_git "$outer/private" init -q
+    chmod 000 "$outer/private/.git/HEAD"
+    uc_capture linked/private uc_bar_of "$host" "$outer/private"
+    uc_has "$UC_BASE" "myapp " "a HEAD I may not read: no branch, and not that of the repository around it"
+    uc_reworded "$host" "$UC_TMP/guessing" "$bar" 'if e.errno not in (None, errno.ELOOP):' 'if False:' && {
+      uc_capture linked/guessing uc_bar_of "$UC_TMP/guessing" "$outer/private"
+      uc_has "$UC_BASE" "myapp:outer-topic" "mutant caught: a bar that takes it for absent shows the other one's branch"
+    }
+  fi
+
+  # and the checks are not blind: a bar that takes no link on the way there does not know the branch
+  uc_reworded "$host" "$UC_TMP/strict" "$bar" 'by_links=True' 'by_links=False' && {
+    uc_capture linked/strict uc_bar_of "$UC_TMP/strict" "$alone"
+    uc_lacks "$UC_BASE" "alone-topic" "mutant caught: a bar that follows no link to the git directory shows no branch"
+  }
 }

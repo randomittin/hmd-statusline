@@ -30,6 +30,7 @@
 #   a repository whose git settings name programs  its counts are shown and none of the programs runs
 #   a repository with files not to be read      links, pipes and huge files where the bar reads: it comes at once, and as if they were not there
 #   my own files behind links                   a session in my home, whose .heimdall is a link, draws and keeps its notes as ever
+#   .git is a link                              git-annex, Google's repo, or I moved it: the branch and the counts are those of a .git in its place
 #
 # Hermetic: no network, no heimdall, a frozen clock, a new HOME per journey (lib.sh). Exit 0 when every journey passes, 1 when one fails, 2 when it cannot run.
 set -u
