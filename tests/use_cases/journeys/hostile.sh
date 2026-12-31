@@ -702,6 +702,23 @@ uc_filter() {
   printf '[filter "%s"]\n\t%s = %s\n\trequired = true\n' "$2" "$3" "$4" >>"$1/.git/config"
 }
 
+# uc_far_down <dir> <other dir>: the other directory moves as far down in <dir> as a path can say: its own path is within the limit of the system, and the one of
+# a .git in it is not. Prints its name, counted from <dir>.
+uc_far_down() {
+  "$UC_PY" -I -c '
+import os, sys
+top, moved = map(os.path.realpath, sys.argv[1:])
+left = os.pathconf("/", "PC_PATH_MAX") - 3 - len(os.fsencode(top + "/"))
+name = "".join("/" if i % 100 == 99 and i < left - 1 else "d" for i in range(left))
+*steps, last = name.split("/")
+os.chdir(top)
+for step in steps:
+    os.mkdir(step)
+    os.chdir(step)
+os.rename(moved, last)
+print(name)' "$1" "$2"
+}
+
 # uc_ran: the names of the programs that ran since the last look
 uc_ran() {
   local f
@@ -857,14 +874,27 @@ exec ${p:-cat}')" >"$HOMED/.gitconfig"
   rm -f "$TMPD/ran.mine"
   uc_nothing_ran "git directories behind links"
 
+  # and in one with a submodule so far down that the path of its .git is too long for the system, while git, which goes there step by step, reads it
+  uc_repo "$WS/far"
+  uc_repo "$WS/far-lib"
+  rm "$WS/far-lib/same.txt"
+  printf 'CHANGED\n' >"$WS/far-lib/changed.txt"   # as long as the one committed: git has to read it to see the change
+  uc_filter "$WS/far-lib" far clean "$(uc_program far-filter)"
+  name="$(uc_git "$WS/far-lib" rev-parse HEAD)"
+  uc_git "$WS/far" update-index --add --cacheinfo "160000,$name,$(uc_far_down "$WS/far" "$WS/far-lib")"
+  uc_status_of "$patient" "$WS/far"
+  uc_has "$UC_BASE" "+1 ~2" "a submodule further down than a path can say: it is counted"
+  uc_nothing_ran "a submodule further down than a path can say"
+
   # and the checks are not blind: take one protection away, and the program it held back runs
   uc_runs_without "the override of the file monitor" "$bad" "fsmonitor submodule-fsmonitor" '"-c", "core.fsmonitor=", ' ''
   uc_runs_without "the override of the file monitor" "$bad/nest" nested-bare-repository '"-c", "core.fsmonitor=", ' ''
   uc_runs_without "both protections from hooks" "$bad" "hooks-directory configured-hook" '"GIT_OPTIONAL_LOCKS": "0",' '' '"-c", "core.hooksPath=/dev/null"' ''
   uc_runs_without "the promise not to write the index" "$bad" configured-hook '"GIT_OPTIONAL_LOCKS": "0",' ''
-  uc_runs_without "the question about filters" "$bad" "filter submodule-filter" 'off = _git_named_off(where, env, time.monotonic() + GIT_WAIT_S)' 'off = []'
+  uc_runs_without "the question about filters" "$bad" "filter submodule-filter" 'off, skip = _git_named_off(where, env, time.monotonic() + GIT_WAIT_S)' 'off, skip = [], []'
   uc_runs_without "the question put to submodules" "$bad" submodule-filter 'todo += ' 'todo += [] and '
   uc_runs_without "the question where the working tree is" "$moved" moved-submodule-filter 'os.fsdecode(top)[:-1]' 'where'
+  uc_runs_without "the doubt about what cannot be looked at" "$WS/far" far-filter 'return e.errno not in (errno.ENOENT, errno.ENOTDIR)' 'return False'
   uc_runs_without "both protections from fetching" "$WS/lacking" fetch '"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""' ''
   uc_runs_without "the care for what git-lfs runs" "$WS/adding" filter-extension '("filter.", "lfs.extension.")' '("filter.",)'
   uc_runs_without "the refusal of a name with an equals sign" "$WS/equals" equals-filter 'if any("=" in key for key in theirs):' 'if False:'
@@ -874,6 +904,24 @@ exec ${p:-cat}')" >"$HOMED/.gitconfig"
   uc_holds_without "the word not to fetch what is missing" "$WS/lacking" fetch '"GIT_NO_LAZY_FETCH": "1", '
   uc_in_world PATH="$TMPD/more:$UC_TOOLS" GIT_CONFIG_NOSYSTEM=1 GIT_NO_LAZY_FETCH=1 git -C "$WS/lacking" status </dev/null >/dev/null 2>&1
   case " $(uc_ran) " in *" fetch "*) echo "    note this git does not know GIT_NO_LAZY_FETCH" ;; *) uc_holds_without "the ban on every transport" "$WS/lacking" fetch ', "GIT_ALLOW_PROTOCOL": ""' ;; esac
+
+  # and where the link to a submodule's git directory leads git elsewhere than the bar, as one by way of /proc/self/cwd can. Here git turns it when it counts:
+  # until then it leads nowhere
+  uc_repo "$WS/turning/lib"
+  uc_filter "$WS/turning/lib" linked clean "$(uc_program linked-git-directory-filter)"
+  uc_repo "$WS/turning"
+  mkdir "$WS/there" "$TMPD/real"
+  mv "$WS/turning/lib/.git" "$WS/there/lib.git"
+  ln -s ../../link/lib.git "$WS/turning/lib/.git"
+  mv "$TMPD/more/git" "$TMPD/real/git"
+  printf '#!/bin/sh\nto=nowhere\nfor a in "$@"; do [ "$a" = status ] && to=there; done\nln -sfn "$to" "%s"\nexec "%s" "$@"\n' "$WS/link" "$TMPD/real/git" >"$TMPD/more/git"
+  chmod +x "$TMPD/more/git"
+  uc_status_of "$patient" "$WS/turning"
+  uc_has "$UC_BASE" " ~1 " "a submodule whose git directory only git finds: the counts are those without it"
+  uc_nothing_ran "a submodule whose git directory only git finds"
+  uc_runs_without "the word to stay out of submodules" "$WS/turning" linked-git-directory-filter 'skip = ["--ignore-submodules=dirty"]' 'skip = []'
+  uc_runs_without "the doubt about a link that leads nowhere" "$WS/turning" linked-git-directory-filter 'os.lstat(path)' 'os.stat(path)'
+  mv "$TMPD/real/git" "$TMPD/more/git"
 
   # and with a git too old to say who set what, every filter is off and the counts are the same
   mkdir "$TMPD/newer"
