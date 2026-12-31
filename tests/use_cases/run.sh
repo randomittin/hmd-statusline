@@ -26,6 +26,8 @@
 #   show my sigil                               3 sizes x 3 colour classes = the 9 carried sigil goldens
 #   give my sigil a png avatar                  a real PNG, the same bytes every time
 #   a repository that ships python of its own   its stand-ins for the standard library are never imported, whatever is run from inside it
+#   a repository with links where notes go      nothing they lead to is written, and the bar still draws
+#   a repository whose git settings name programs  its counts are shown and none of the programs runs
 #
 # Hermetic: no network, no heimdall, a frozen clock, a new HOME per journey (lib.sh). Exit 0 when every journey passes, 1 when one fails, 2 when it cannot run.
 set -u
